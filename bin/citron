@@ -1,5 +1,6 @@
 #!/usr/bin/env ruby
 require 'optparse'
+require 'set'
 
 require_relative '../lib/citron/sampling'
 
@@ -46,6 +47,9 @@ parser = OptionParser.new do |opts|
   opts.separator ''
   opts.separator 'Generation settings (request defaults with --listen)'
   opts.on('--prefill-batch N', Integer, 'Prompt batch width (default automatic; 512 keeps 128K within 16 GB)') { |v| prefill_batch = v }
+  opts.on('--ban-tokens FILE', 'Never sample these token IDs (integers; llama.cpp "ID-inf" lists accepted)') do |file|
+    request_defaults[:banned] = Set.new(File.read(file).scan(/\d+/).map(&:to_i))
+  end
   opts.on('--max-output-tokens N', Integer, 'Output token cap (default remaining context)') { |n| limit = n }
   opts.on('--seed N', Integer, 'Sampling seed (default 1, or 42 with --draft)') { |v| request_defaults[:seed] = v }
   opts.on('--reasoning LEVEL', Citron::Sampling::EFFORTS, "Qwen4 effort: off, low, high, xhigh (default #{Citron::Sampling::DEFAULT_EFFORT})") { |v| request_defaults[:reasoning] = v }

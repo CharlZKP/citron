@@ -1,4 +1,5 @@
 require 'json'
+require 'set'
 require 'securerandom'
 require 'webrick'
 require_relative '../citron'
@@ -150,6 +151,24 @@ module Citron
       error(res, 500, 'Inference failed')
     end
 
+    # Only bans are supported: a bias of -100 or below, or "-inf", drops the
+    # token. Accepts the OpenAI object form and llama.cpp's [[id, bias]] form.
+    def self.logit_bias_bans(bias)
+      return Set.new if bias.nil? || bias == {} || bias == []
+      entries = case bias
+                when Hash then bias.to_a
+                when Array then bias
+                else raise ArgumentError, 'logit_bias must be an object or an array of [token, bias] pairs'
+                end
+      entries.each_with_object(Set.new) do |(id, value), set|
+        id = Integer(id, exception: false)
+        raise ArgumentError, 'logit_bias keys must be token IDs' unless id && id >= 0
+        ban = value == false || value == '-inf' || (value.is_a?(Numeric) && value <= -100)
+        raise ArgumentError, 'only bans are supported in logit_bias (a bias of -100 or less)' unless ban
+        set << id
+      end
+    end
+
     private
 
     def properties
@@ -170,9 +189,10 @@ module Citron
 
     def completion(res, data, chat, conversation_id)
       raise ArgumentError, 'only one choice is supported' unless data.fetch('n',1) == 1
-      if data['logprobs'] || (data['logit_bias'] && data['logit_bias'] != {}) || data['echo'] || data['suffix']
-        raise ArgumentError, 'log probabilities, logit bias, echo and suffix are unsupported'
+      if data['logprobs'] || data['echo'] || data['suffix']
+        raise ArgumentError, 'log probabilities, echo and suffix are unsupported'
       end
+      request_bans = Server.logit_bias_bans(data['logit_bias'])
       if data['continue_final_message'] || data['add_generation_prompt'] == false
         raise ArgumentError, 'continuing a partial assistant message is unsupported'
       end
@@ -193,7 +213,9 @@ module Citron
         effort = kwargs['enable_thinking'] ? 'high' : 'off' if kwargs.key?('enable_thinking')
         effort = data['reasoning_effort'] if data['reasoning_effort']
       end
-      sampling = Sampling.new(reasoning: effort, draft: @draft, **@sampling_options.merge(options))
+      sampling_options = @sampling_options.merge(options)
+      sampling_options[:banned] = (sampling_options[:banned] || Set.new) | request_bans unless request_bans.empty?
+      sampling = Sampling.new(reasoning: effort, draft: @draft, **sampling_options)
       conversation = Chat.new(data['messages'], data.fetch('tools',[]), data.fetch('tool_choice','auto')) if chat
       text = chat ? conversation.prompt(sampling) : data['prompt']
       raise ArgumentError, 'expected a nonempty text prompt' unless text.is_a?(String) && !text.empty?

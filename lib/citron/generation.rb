@@ -86,8 +86,8 @@ module Citron
       layers = model.metadata.fetch('qwen4exp.block_count') - model.metadata.fetch('qwen4exp.nextn_predict_layers')
       embedding = Qwen4Embedding.new(model)
       graphs = Qwen4CompletionGraph.groups(model,0...layers,capacity,batch,looped:looped,prompt_tokens:ids.size-1,prompt_cache_layer:layers-1)
-      greedy = sampling.greedy_throughout?
-      top_k = sampling.top_k
+      greedy = sampling.greedy_throughout? && !sampling.bans?
+      top_k = sampling.candidates
       rng = Random.new(seed)
       graphs << Qwen4.new(model, [], capacity, logits: true, langfix: langfix, greedy: greedy, candidates: greedy ? 0 : top_k, sampling: sampling)
       phase = LangFixPhase.new(vocab,ids) if langfix
@@ -192,7 +192,7 @@ module Citron
       rng,draft_rng = Random.new(seed),Random.new(seed ^ 0x85ebca6b)
       graph = DraftGraph.new(draft,width,target:model)
       taps = graph.taps
-      candidates = sampling.greedy_throughout? ? 1 : sampling.top_k
+      candidates = sampling.candidates
       Qwen4Verifier.open(model,capacity,gpu_index:gpu_index,langfix:langfix,candidates:candidates,sampling:sampling,taps:taps,looped:looped,batch:batch,device_features:true,prompt_tokens:ids.size-1) do |v|
         graph.run(buffers:v.draft_buffers) do |handle|
           warn "#{v.device}, DFlash2 width #{width}, confidence #{confidence}, target input layers #{taps.join(',')}"

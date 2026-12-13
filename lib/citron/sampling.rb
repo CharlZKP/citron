@@ -12,7 +12,7 @@ module Citron
     end
 
     def initialize(reasoning: nil, draft: nil, temperature: nil, reasoning_temperature: nil, top_p: nil, top_k: nil,
-                   min_p: 0.0, presence_penalty: nil, repetition_penalty: 1.0)
+                   min_p: 0.0, presence_penalty: nil, repetition_penalty: 1.0, banned: nil)
       raise ArgumentError, 'unknown reasoning effort' if reasoning && !EFFORTS.include?(reasoning)
       @reasoning = reasoning
       @temperature = Float(temperature || (reasoning == 'off' ? 0.7 : 1.0))
@@ -22,6 +22,7 @@ module Citron
       @min_p = min_p
       @presence_penalty = presence_penalty || (reasoning == 'off' ? 1.5 : 0.0)
       @repetition_penalty = repetition_penalty
+      @banned = banned unless banned.nil? || banned.empty?
       raise ArgumentError, 'temperature must be finite and nonnegative' unless @temperature.finite? && @temperature >= 0
       if @reasoning_temperature && !(@reasoning_temperature.finite? && @reasoning_temperature >= 0)
         raise ArgumentError, 'reasoning_temperature must be finite and nonnegative'
@@ -52,6 +53,14 @@ module Citron
 
     def penalties? = !@presence_penalty.zero? || @repetition_penalty != 1.0
 
+    # Banned token IDs (a Set) never leave the sampler, like a logit bias of
+    # -100. The GPU returns BANNED_CANDIDATES candidates so that top-k still
+    # holds k allowed tokens after the banned ones are dropped.
+    BANNED_CANDIDATES = 64
+    attr_reader :banned
+    def bans? = !@banned.nil?
+    def candidates = bans? ? BANNED_CANDIDATES : (greedy_throughout? ? 1 : @top_k)
+
     def self.distribution(ids, logits, temp, top_p=1.0, min_p=0.0)
       peak = logits.max
       return {ids[logits.index(peak)]=>1.0} if temp.zero?
@@ -69,7 +78,13 @@ module Citron
     end
 
     def target(row)
-      ids, logits = row.unpack('L<e'*(row.bytesize/8)).each_slice(2).to_a.transpose
+      pairs = row.unpack('L<e'*(row.bytesize/8)).each_slice(2).to_a
+      if bans?
+        allowed = pairs.reject { |id,_| @banned.include?(id) }
+        # Keep the unfiltered list only if every candidate is banned.
+        pairs = (allowed.empty? ? pairs : allowed).first(@top_k)
+      end
+      ids, logits = pairs.transpose
       Sampling.distribution(ids,logits,@temperature,@top_p,@min_p)
     end
 
