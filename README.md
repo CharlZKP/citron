@@ -13,6 +13,25 @@ At commit `96819db`, Citron achieved the following throughput (tokens/s) with 65
 
 [Benchmark details, near-full-window results, comparisons with llama.cpp and Strata, and reproduction commands](benchmark.md)
 
+## RDNA4 (RX 9070 XT) support
+
+This fork also runs on RDNA4. RDNA4 lays out cooperative-matrix fragments differently from RDNA3: an A or B fragment holds 8 k values per lane instead of 16 repeated ones, and accumulator element `e` of lane `n` holds row `e+8*(n/16)` instead of `2*e+n/16`. Kernels that fill or read fragments by element therefore produce wrong results on RDNA4 if they assume the RDNA3 layout, without any error. [`shaders/wmma_layout.glsl`](shaders/wmma_layout.glsl) describes both layouts. Specialization constant 7 selects one when each pipeline is built, so the RDNA3 code is unchanged. [`diagnostics/coopmat-layout`](diagnostics/coopmat-layout) measures the layout on the installed GPU.
+
+Citron picks the layout from the device name. Set `CITRON_WMMA=gfx11` or `CITRON_WMMA=gfx12` to override it.
+
+Measured on one RX 9070 XT 16 GB (RADV, Mesa 26.2.4), IQ3_XXS, no drafter, greedy:
+
+| Test | Result |
+| --- | --- |
+| 21,098-token report, three factual questions | correct with the RDNA4 layout; with the RDNA3 layout the model reads the prompt as noise |
+| Prefill, 21,098 tokens | 3,717 tok/s (RDNA3 layout on the same card: 3,832, wrong output) |
+| Decode | 166–171 tok/s |
+| Peak VRAM, `--context-size 65536` | 15.5 GB of 16.3, no spill to system memory after load |
+| Peak VRAM, `--context-size 98304` | 15.9 GB, no spill after load |
+| `--context-size 131072` | does not fit: spills to system memory and decode drops to 46 tok/s |
+
+While loading, the driver briefly places about 3 GB in system memory for the upload staging buffer; it is released before the first token. On a 16 GB card use `--context-size 65536` (or up to 98304 with nothing else on the GPU).
+
 ## Build
 
 Install Ruby and its development headers, Rake, CMake, GNU Make, C and C++ compilers with OpenMP, Vulkan headers and loader, `glslc`, SPIR-V Tools, Git LFS, and `unzip`. The chat UI also requires the Ruby `webrick` gem.
