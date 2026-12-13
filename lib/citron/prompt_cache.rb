@@ -9,9 +9,10 @@ module Citron
     Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes)
     attr_reader :cached_tokens
 
-    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192)
+    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192, prefill_batch: nil)
       @looped = Weights.loop_adapter(looped) if looped
       @langfix = langfix
+      @prefill_batch = prefill_batch
       @session_limit, @budget = sessions, ram_mib*1024**2
       @parked = []
       @checkpoints = {}
@@ -96,7 +97,7 @@ module Citron
 
     def bind(sampling,prompt_tokens)
       # Record the long-prompt schedules once; the same graphs accept short tails.
-      batch = Qwen4.prefill_batch(@capacity, model: @model, capacity: @capacity, verifier: !!@draft, looped: @looped)
+      batch = @prefill_batch || Qwen4.prefill_batch(@capacity, model: @model, capacity: @capacity, verifier: !!@draft, looped: @looped)
       candidates = sampling.greedy_throughout? ? 1 : sampling.top_k
       key = [batch,candidates,sampling.presence_penalty,sampling.repetition_penalty]
       return if key == @configuration

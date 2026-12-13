@@ -30,7 +30,19 @@ Measured on one RX 9070 XT 16 GB (RADV, Mesa 26.2.4), IQ3_XXS, no drafter, greed
 | Peak VRAM, `--context-size 98304` | 15.9 GB, no spill after load |
 | `--context-size 131072` | does not fit: spills to system memory and decode drops to 46 tok/s |
 
-While loading, the driver briefly places about 3 GB in system memory for the upload staging buffer; it is released before the first token. On a 16 GB card use `--context-size 65536` (or up to 98304 with nothing else on the GPU).
+While loading, the driver briefly places about 3 GB in system memory for the upload staging buffer; it is released before the first token. With `--listen` this happens on the first request, when the graph is built.
+
+#### 128K on a 16 GB card
+
+For this model, Citron's automatic prompt batch is 4,096 once the context reaches 32K. That scratch space is what pushes 128K past 16 GB. `--prefill-batch` now also works with `--listen`, and `--prefill-batch 512` fits 128K:
+
+| Setup (RX 9070 XT, IQ3_XXS) | VRAM in use | Prefill | Decode |
+| --- | ---: | ---: | ---: |
+| 128K, `--prefill-batch 512`, 108,734-token prompt (three codes at start, middle and end, all found) | 15.9 GB | 3,216 tok/s | 165 tok/s |
+| 80K, `--prefill-batch 512`, DFlash2 Q8, 70,084-token prompt | 15.9 GB | 3,702 tok/s | 287 tok/s |
+| 80K with DFlash2, short prompts | 15.9 GB | — | 373 code / 174 Portuguese prose |
+
+With DFlash2, 96K uses 16.1 GB and leaves no room for anything else on the card; 112K and 128K spill into system memory. The drafter keeps about 0.36 GB of readback buffers in system memory by design. Without the drafter, 8 code tasks × 12 seeded samples passed 86/96 at a mean 170.6 tok/s.
 
 ## Build
 
