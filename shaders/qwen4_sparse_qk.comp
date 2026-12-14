@@ -16,14 +16,12 @@ void main() {
     vec4 sums[2]=vec4[2](vec4(0),vec4(0));
     if(pos<=last) {
         uint index=w[p.selected+token*p.selection_stride+pos/4]*4+pos%4;
-        uint base=p.cache+(index*p.kvheads+head/p.repeat_heads)*Q8_HEAD_WORDS;
+        uint base=p.cache+(index*p.kvheads+head/p.repeat_heads)*K_HEAD_WORDS;
         uint column=lane%16;
         for(uint block=0;block<8;block++) {
-            uint at=base+block*8;
-            float scale=cache_scale(base,block);
+            float scale=kv_scale(base,block,K_Q4);
             for(uint side=0;side<2;side++) {
-                int packed=int(w[at+side*4+column/4]);
-                float k=scale*float(bitfieldExtract(packed,int(column%4)*8,8));
+                float k=scale*float(kv_code(base,32*block+side*16+column,K_Q4));
                 for(uint g=0;g<2;g++) for(uint h=0;h<4;h++) {
                     uint qi=p.q+(token*p.heads+head+g*4+h)*256+32*block+side*16+column;
                     sums[g][h]+=k*uintBitsToFloat(w[qi]);

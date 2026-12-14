@@ -322,21 +322,34 @@ void segment_experts() {
 }
 #include "qwen4_kv.glsl"
 // One workgroup quantizes both blocks of a pair, so each scale word has one writer.
+// p.e is 1 when this cache stores Q4 codes (qwen4_kv.glsl).
 void cache_write_pair() {
 #ifdef PROMPT
     if(token>0 && w[p.c]==w[p.c-1]) return;
 #endif
+    bool q4=p.e!=0u;
     uint source=p.a+row*64, pair=row%4;
-    uint head=p.b+(w[p.c]*(p.d/8)+row/4)*Q8_HEAD_WORDS;
+    uint head=p.b+(w[p.c]*(p.d/8)+row/4)*(q4 ? Q4_HEAD_WORDS : Q8_HEAD_WORDS);
     scratch[lane]=abs(readf(source+lane));
     barrier();
     for(uint s=16;s>0;s/=2) {
         if(lane%32<s) scratch[lane]=max(scratch[lane],scratch[lane+s]);
         barrier();
     }
-    vec2 scales=vec2(scratch[0],scratch[32])/127.0;
-    if(lane==0) w[head+Q8_SCALE_OFFSET+pair]=packHalf2x16(scales);
-    if(lane<16) {
+    vec2 scales=vec2(scratch[0],scratch[32])/(q4 ? 7.0 : 127.0);
+    if(lane==0) w[head+kv_scale_offset(q4)+pair]=packHalf2x16(scales);
+    if(q4) {
+        if(lane<8) {
+            float scale=scales[lane/4];
+            uint bits=0;
+            for(uint i=0;i<8;i++) {
+                float x=readf(source+lane*8+i);
+                int code=clamp(int(roundEven(scale==0 ? 0 : x/scale)),-7,7);
+                bits|=(uint(code)&15u)<<(4*i);
+            }
+            w[head+pair*8+lane]=bits;
+        }
+    } else if(lane<16) {
         float scale=scales[lane/8];
         uint bits=0;
         for(uint i=0;i<4;i++) {

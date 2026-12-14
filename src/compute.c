@@ -79,8 +79,8 @@ void citron_workspace_masks(Compute *c, uint32_t private_mask, uint32_t shared_m
 
 static int add_pipeline(Compute *c, const uint32_t *code, size_t length, uint32_t count, const uint32_t *values, int wave32) {
     if (c->pipeline_count == sizeof(c->pipelines)/sizeof(c->pipelines[0]) || count > 2) return VK_ERROR_TOO_MANY_OBJECTS;
-    VkSpecializationMapEntry entries[5] = {{0,0,4},{1,4,4}};
-    uint32_t data[5] = {0};
+    VkSpecializationMapEntry entries[8] = {{0,0,4},{1,4,4}};
+    uint32_t data[8] = {0};
     if (count) memcpy(data, values, count*sizeof(*data));
     if (c->workspace_bytes) {
         entries[count] = (VkSpecializationMapEntry){2, count*4, 4};
@@ -91,6 +91,12 @@ static int add_pipeline(Compute *c, const uint32_t *code, size_t length, uint32_
     /* Constant 7 selects the gfx12 fragment layout (shaders/wmma_layout.glsl). */
     entries[count] = (VkSpecializationMapEntry){7, count*4, 4};
     data[count++] = c->wmma_gfx12;
+    /* Constants 8 and 9 select Q4 for the Qwen4 K and V caches (shaders/qwen4_kv.glsl). */
+    const char *kv = getenv("CITRON_KV");
+    entries[count] = (VkSpecializationMapEntry){8, count*4, 4};
+    data[count++] = kv && !strcmp(kv, "q4");
+    entries[count] = (VkSpecializationMapEntry){9, count*4, 4};
+    data[count++] = kv && (!strcmp(kv, "q4") || !strcmp(kv, "k8v4"));
     VkSpecializationInfo spec = {count, entries, count*4, data};
     VkShaderModuleCreateInfo sm = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = length, .pCode = code};
     VkShaderModule shader;

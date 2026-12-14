@@ -42,6 +42,22 @@ For this model, Citron's automatic prompt batch is 4,096 once the context reache
 | 80K, `--prefill-batch 512`, DFlash2 Q8, 70,084-token prompt | 15.9 GB | 3,702 tok/s | 287 tok/s |
 | 80K with DFlash2, short prompts | 15.9 GB | — | 373 code / 174 Portuguese prose |
 
+#### DFlash2 at 128K: `--kv-cache q4`
+
+The Qwen4 attention cache is Q8 by default (1.36 GB at 128K). `--kv-cache q4` stores K and V as 4-bit codes, using the same 32-channel FP16 scales, and `k8v4` keeps K in Q8. Q4 takes 720 MB, and that leaves room for DFlash2 at 128K on a 16 GB card:
+
+| 128K, RX 9070 XT | Q8, no draft | Q4 + DFlash2 |
+|---|---|---|
+| VRAM | 15.88 GB | 15.83 GB |
+| Three codes recalled from a 107K-token prompt | 3/3 | 3/3 |
+| Prompt | 3,590 tok/s | 3,580 tok/s |
+| Decode, coding tasks | 170 tok/s | 300–320 tok/s |
+| Coding tasks passed | 84–86/96 | 76–83/96 |
+
+Q4 costs about five coding tasks in 96.
+
+DFlash2 with the Q8 cache at 80K hung the GPU three times in about 160 requests: a ring timeout, with no page fault. Each hang raised Vulkan error -4 in `DraftGraph#lattice`. The code from before this change hung as well. Q4 at 128K ran about 400 requests without a hang. The cause is still unknown.
+
 #### LoRA adapters
 
 Citron does not apply LoRA adapters at run time. `tools/merge-lora` bakes a llama.cpp LoRA GGUF into the weights. Each adapted tensor keeps its quantization type, so the merged model has the same size and fits in the same context. See [tools/merge-lora/README.md](tools/merge-lora/README.md).

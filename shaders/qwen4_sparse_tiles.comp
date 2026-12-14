@@ -20,7 +20,7 @@ layout(push_constant) uniform Params {
 shared vec4 query[256][2];
 shared vec4 scores[16][2], rescale[2];
 
-float cached(uint base,uint at) { return cache_value(base+(at/256)*Q8_HEAD_WORDS,at%256); }
+float cached(uint base,uint at,bool q4) { return kv_value(base+(at/256)*(q4 ? Q4_HEAD_WORDS : Q8_HEAD_WORDS),at%256,q4); }
 
 void main() {
     uint token=gl_WorkGroupID.y, kvhead=gl_WorkGroupID.z, split=gl_WorkGroupID.x;
@@ -47,14 +47,14 @@ void main() {
         float values[16];
         [[unroll]] for(uint i=0;i<16;i++) {
             uint at=first+i;
-            values[i]=i<count ? cached(p.v,((w[selection+at/4]*4+at%4)*p.kvheads+kvhead)*p.dim+lane) : 0;
+            values[i]=i<count ? cached(p.v,((w[selection+at/4]*4+at%4)*p.kvheads+kvhead)*p.dim+lane,V_Q4) : 0;
         }
         vec4 da=vec4(0),db=vec4(0);
         if(pos<stop) {
             uint base=((w[selection+pos/4]*4+pos%4)*p.kvheads+kvhead)*p.dim;
             [[unroll]] for(uint j=0;j<16;j++) {
                 uint i=lane%16+16*j;
-                float key=cached(p.k,base+i);
+                float key=cached(p.k,base+i,K_Q4);
                 da=fma(vec4(key),query[i][0],da);
                 db=fma(vec4(key),query[i][1],db);
             }

@@ -38,7 +38,7 @@ void main() {
         factors[i]=f;
         if(i%4==0 && tile*16+i%16<=last) {
             uint picked=w[p.selected+token*p.selection_stride+tile*4+(i%16)/4];
-            pools[i/4]=p.cache+(picked*4*p.kvheads+head/p.repeat_heads)*Q8_HEAD_WORDS;
+            pools[i/4]=p.cache+(picked*4*p.kvheads+head/p.repeat_heads)*V_HEAD_WORDS;
         }
     }
     barrier();
@@ -50,11 +50,11 @@ void main() {
         for(;j+4<=valid;j+=4) {
             uint addr=pools[t*4+j/4];
             [[unroll]] for(uint i=0;i<4;i++)
-                acc+=factors[t*16+j+i]*cache_value(addr+i*p.kvheads*Q8_HEAD_WORDS,lane);
+                acc+=factors[t*16+j+i]*kv_value(addr+i*p.kvheads*V_HEAD_WORDS,lane,V_Q4);
         }
         for(;j<valid;j++) {
-            uint addr=pools[t*4+j/4]+(j%4)*p.kvheads*Q8_HEAD_WORDS;
-            acc+=factors[t*16+j]*cache_value(addr,lane);
+            uint addr=pools[t*4+j/4]+(j%4)*p.kvheads*V_HEAD_WORDS;
+            acc+=factors[t*16+j]*kv_value(addr,lane,V_Q4);
         }
         sum+=correction[t]*acc;
         if(lane==0) denom+=correction[t]*totals[t];

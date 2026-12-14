@@ -352,7 +352,7 @@ module Citron
       y
     end
 
-    def write_attention_cache(vec,blocks,_dim)
+    def write_attention_cache(vec,blocks,_dim,_value=false)
       cache = reserve(@capacity * blocks * 9)
       @kv_layout << [cache,blocks*9,1]
       record(0, blocks, 6, vec, cache, @position, blocks)
@@ -372,7 +372,7 @@ module Citron
         y
       end
       blocks = kvheads * dim / 32
-      kc, vc = [krot,v].map { |vec| write_attention_cache(vec,blocks,dim) }
+      kc, vc = [krot,v].each_with_index.map { |vec,i| write_attention_cache(vec,blocks,dim,i==1) }
       selected, selected_pos, visible = attention_selection(x)
       out = alloc(dim * heads)
       tiles = (visible + 15) / 16

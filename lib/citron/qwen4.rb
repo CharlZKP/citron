@@ -1,3 +1,4 @@
+require_relative 'kv_format'
 require_relative 'graph'
 require_relative 'sampling'
 require_relative 'langfix'
@@ -709,11 +710,15 @@ module Citron
       @prompt_dispatches << [kernel, args.pack('L16'), groups, @batch]
     end
 
-    def write_attention_cache(vec,blocks,dim)
+    # Q8 heads take 68 words per 256 channels (17 per 64-channel pair), Q4
+    # heads 36 (9 per pair); see shaders/qwen4_kv.glsl and --kv-cache.
+    def write_attention_cache(vec,blocks,dim,value=false)
       return super unless dim == 256 && @capacity > meta('attention.indexer.top_k')
-      cache = reserve(@capacity * (blocks/2) * 17)
-      @kv_layout << [cache,(blocks/2)*17,1]
-      record(0,blocks/2,41,vec,cache,@position,blocks)
+      q4 = value ? Citron.kv_format[1] : Citron.kv_format[0]
+      pair_words = q4 ? 9 : 17
+      cache = reserve(@capacity * (blocks/2) * pair_words)
+      @kv_layout << [cache,(blocks/2)*pair_words,1]
+      record(0,blocks/2,41,vec,cache,@position,blocks,q4 ? 1 : 0)
       cache
     end
 

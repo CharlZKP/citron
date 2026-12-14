@@ -37,9 +37,10 @@ shared vec4 factors[16], maximum;
 #else
 shared float scores[16];
 #endif
-float cached(uint base,uint at) {
+float cached(uint base,uint at,bool value) {
 #ifdef QWEN4_SPARSE
-    if(p.dim==256) return cache_value(base+(at/256)*Q8_HEAD_WORDS,at%256);
+    bool q4=value ? V_Q4 : K_Q4;
+    if(p.dim==256) return kv_value(base+(at/256)*(q4 ? Q4_HEAD_WORDS : Q8_HEAD_WORDS),at%256,q4);
 #endif
     uint block=base+(at/32)*9;
     return unpackHalf2x16(w[block]).x*float(bitfieldExtract(int(w[block+1+(at%32)/4]),int(at%4)*8,8));
@@ -63,7 +64,7 @@ void execute_token() {
     if(pos<=last) {
         uint base=(cache_position(pos)*p.kvheads+kvhead)*p.dim;
         for(uint i=lane%16;i<p.dim;i+=16) {
-            float key=cached(p.k,base+i);
+            float key=cached(p.k,base+i,false);
             for(uint h=0;h<4;h++)
                 dot4[h]+=key*uintBitsToFloat(w[p.q+(head+h)*p.dim+i]);
         }
@@ -82,7 +83,7 @@ void execute_token() {
     vec4 acc=vec4(0),sum=vec4(0);
     for(uint i=0;i<count;i++) {
         vec4 f=factors[i];
-        if(lane<p.dim) acc+=f*cached(p.v,(cache_position(first+i)*p.kvheads+kvhead)*p.dim+lane);
+        if(lane<p.dim) acc+=f*cached(p.v,(cache_position(first+i)*p.kvheads+kvhead)*p.dim+lane,true);
         if(lane==0) sum+=f;
     }
     for(uint h=0;h<4;h++) {
@@ -104,7 +105,7 @@ void execute_token() {
     if(pos<=last) {
         uint base=(cache_position(pos)*p.kvheads+kvhead)*p.dim;
         for(uint i=lane%16;i<p.dim;i+=16)
-            score+=cached(p.k,base+i)*uintBitsToFloat(w[p.q+head*p.dim+i]);
+            score+=cached(p.k,base+i,false)*uintBitsToFloat(w[p.q+head*p.dim+i]);
     }
     score=subgroupClusteredAdd(score,16)*inversesqrt(float(p.dim));
     if(lane%16==0) scores[lane/16]=pos<=last ? score : -1.0/0.0;
@@ -114,7 +115,7 @@ void execute_token() {
     for(uint i=1;i<count;i++) mx=max(mx,scores[i]);
     for(uint i=0;i<count;i++) {
         float factor=exp(scores[i]-mx);
-        if(lane<p.dim) acc+=factor*cached(p.v,(cache_position(first+i)*p.kvheads+kvhead)*p.dim+lane);
+        if(lane<p.dim) acc+=factor*cached(p.v,(cache_position(first+i)*p.kvheads+kvhead)*p.dim+lane,true);
         sum+=factor;
     }
     if(lane<p.dim) w[out_at+lane]=floatBitsToUint(acc);
