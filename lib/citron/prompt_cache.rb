@@ -11,7 +11,11 @@ module Citron
     Parked = Struct.new(:key, :tokens, :kv, :target, :draft, :checkpoints, :bytes)
     attr_reader :cached_tokens
 
-    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192, prefill_batch: nil)
+    def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192, prefill_batch: nil,
+                   dflash2_width: 8, dflash2_confidence: 0.35)
+      raise ArgumentError, 'DFlash2 width must be 2, 4 or 8' unless [2,4,8].include?(dflash2_width)
+      raise ArgumentError, 'DFlash2 confidence must be between 0 and 1' unless (0.0..1.0).cover?(dflash2_confidence)
+      @dflash2_width, @dflash2_confidence = dflash2_width, dflash2_confidence
       @looped = Weights.loop_adapter(looped) if looped
       @langfix = langfix
       @prefill_batch = prefill_batch
@@ -81,8 +85,8 @@ module Citron
       if @drafter
         @drafter.inject(boundary,1,defer:true)
         adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
-        rounds,_,proposed,accepted,_ = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                                                      Random.new(seed ^ 0x85ebca6b),0.35,adaptive,&emit)
+        rounds,_,proposed,accepted,_ = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,@dflash2_width,sampling,rng,
+                                                      Random.new(seed ^ 0x85ebca6b),@dflash2_confidence,adaptive,&emit)
         timings&.record_draft(rounds,proposed,accepted)
       else
         limit.times do |i|
@@ -112,7 +116,7 @@ module Citron
       started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       Log.info('srv', 'load_model', first ? "loading weights onto the GPU (prefill batch #{batch}) ..." : "rebuilding GPU graphs (top-k #{candidates}) ...")
       @lifetime = Compute::Lifetime.new
-      draft = DraftGraph.new(@draft,8,target:@model) if @draft
+      draft = DraftGraph.new(@draft,@dflash2_width,target:@model) if @draft
       Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,candidates:candidates,sampling:sampling,
                          taps:draft ? draft.taps : [],batch:batch,ordinary:!draft,looped:@looped,device_features:true,
                          lifetime:@lifetime,prompt_tokens:prompt_tokens) do |target|

@@ -127,6 +127,7 @@ module Citron
     end
 
     def initialize(path, context_size:, draft: nil, looped: nil, langfix: false, gpu_index: nil, cache_sessions: 4, cache_ram: 8192, prefill_batch: nil, alias_name: nil, mmproj: nil,
+                   dflash2_width: 8, dflash2_confidence: 0.35,
                    reasoning: Sampling::DEFAULT_EFFORT, seed: draft ? 42 : 1, max_output_tokens: nil, **sampling_options)
       @reasoning, @seed, @max_output_tokens = reasoning, seed, max_output_tokens
       @sampling_options = sampling_options
@@ -146,7 +147,8 @@ module Citron
         @vision = Vision::Encoder.new(mmproj, @vocab, @model.metadata.fetch('qwen4exp.embedding_length'))
         @mmproj = mmproj
       end
-      @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,prefill_batch:prefill_batch)
+      @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,prefill_batch:prefill_batch,
+                             dflash2_width:dflash2_width,dflash2_confidence:dflash2_confidence)
       @slot = Mutex.new
       @created = Time.now.to_i
       @task = 0

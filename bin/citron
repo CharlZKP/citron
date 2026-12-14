@@ -94,6 +94,8 @@ abort '--context-size must be positive' unless context_size.positive?
 
 begin
   if listen
+    server_options[:dflash2_width] = generation_options.delete(:dflash2_width) if generation_options.key?(:dflash2_width)
+    server_options[:dflash2_confidence] = generation_options.delete(:dflash2_confidence) if generation_options.key?(:dflash2_confidence)
     abort 'Stdin generation options cannot be used with --listen' unless generation_options.empty?
     abort 'draft file not found' if draft && !File.file?(draft)
     require_relative '../lib/citron/server'
