@@ -268,11 +268,14 @@ module Citron
       @tokens = [] if track
       @initial_history = embedding.checkpoint if track
       @position = 0
+      @image_token = embedding.image_token
       @penalty_history = [] if sampling&.penalties?
     end
 
     attr_reader :tokens
     attr_writer :langfix_phase
+    # Vision.plan of the current prompt, or nil when it has no images.
+    attr_accessor :rope_plan
 
     def state_bytes = @active.sum { |g,_,_| g.zero.sum { |_,words| words*4 } }
     def kv_bytes(tokens) = @active.sum { |g,_,_| g.kv_bytes(tokens) }
@@ -408,14 +411,24 @@ module Citron
       @deferred_restore = nil
     end
 
+    # Token positions and each token's M-RoPE positions (identity for text);
+    # the head graph only needs them when it runs.
+    def self.write_positions(active,first,count,plan,head=true)
+      positions = (first...first+count).to_a.pack('L<*')
+      rope = Vision.rope_rows(plan,first,count)
+      active.each do |g,_,arena|
+        next if !head && g==active.last.first
+        arena[g.position*4,positions.bytesize] = positions
+        arena[g.rope_input*4,rope.bytesize] = rope if g.respond_to?(:rope_input) && g.rope_input
+      end
+    end
+
     def forward(ids,mode,head,checkpoint:false)
       raise RangeError, 'input exceeds context' if @position+ids.size > @capacity
+      virtual = ids
       @embedding.write_inputs(@active,ids)
-      positions = (@position...@position+ids.size).to_a.pack('L<*')
-      @active.each do |g,_,arena|
-        next if !head && g==@active.last.first
-        arena[g.position*4,positions.bytesize] = positions
-      end
+      Qwen4Verifier.write_positions(@active,@position,ids.size,@rope_plan,head)
+      ids = Vision.real_ids(ids,@image_token) if @rope_plan
       if @penalty_history
         if head
           graph,_,arena = @active.last
@@ -433,7 +446,7 @@ module Citron
       end
       run(mode,head,checkpoint:checkpoint)
       @pending_prompt_features = mode == 1 && @batch > Qwen4VerifierGraph::TAIL_WIDTH
-      @tokens&.concat(ids) unless @pending
+      @tokens&.concat(virtual) unless @pending
       @position += ids.size
       return unless head
       graph,_,arena = @active.last

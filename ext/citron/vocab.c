@@ -21,6 +21,12 @@ static struct llama_model **handle(VALUE value) {
     return ptr;
 }
 
+struct llama_model *citron_vocab_model(VALUE value) {
+    struct llama_model *model = *handle(value);
+    if (!model) rb_raise(rb_eIOError, "vocabulary is closed");
+    return model;
+}
+
 static const struct llama_vocab *vocabulary(VALUE value) {
     struct llama_model *model = *handle(value);
     if (!model) rb_raise(rb_eIOError, "vocabulary is closed");

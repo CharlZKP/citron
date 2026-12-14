@@ -62,6 +62,23 @@ DFlash2 with the Q8 cache at 80K hung the GPU three times in about 160 requests:
 
 Citron does not apply LoRA adapters at run time. `tools/merge-lora` bakes a llama.cpp LoRA GGUF into the weights. Each adapted tensor keeps its quantization type, so the merged model has the same size and fits in the same context. See [tools/merge-lora/README.md](tools/merge-lora/README.md).
 
+#### Image input
+
+`--mmproj FILE` lets the server read images, with the Qwen4 vision projector (for example unsloth's `mmproj-F16.gguf`). llama.cpp's mtmd runs the vision encoder on the CPU, so images take no VRAM and 128K still fits in 16 GB. A 475-token image (800×600) encodes in about 4 s with 8 threads (`CITRON_VISION_THREADS`). Chat messages accept OpenAI `image_url` parts with a base64 `data:` URL; remote URLs are not fetched.
+
+Image tokens use interleaved M-RoPE as in llama.cpp: a token at row y, column x of an image starting at position p sits at (p, p+y, p+x), and the text after the image resumes at p + max(rows, columns). The KV cache stays indexed by token, so causal order inside an image is raster order. The indexer's pooled keys are rotated to the M-RoPE position of their first member. The same image keeps the same token IDs for the life of the server, so continuing a conversation reuses the cache, and a different image does not.
+
+Checked against llama.cpp with the same model, projector and prompt. Both count the same number of prompt tokens, and both read the same text. A grounding prompt with three shapes of known boxes is the test that separates correct positions from wrong ones:
+
+| | red square | green triangle | blue circle |
+|---|---|---|---|
+| Truth (0–1000) | 50, 67, 250, 333 | 750, 67, 950, 333 | 750, 667, 950, 933 |
+| Citron | 51, 67, 253, 334 | 748, 67, 952, 334 | 748, 663, 952, 935 |
+| llama.cpp | 51, 67, 251, 334 | 749, 67, 951, 334 | 749, 663, 951, 935 |
+| Citron, linear positions | 65, 67, 234, 312 | 689, 65, 898, 369 | 737, 380, 962, 673 |
+
+A plain description does not separate them: the encoder's own position embeddings let the model place the shapes even with swapped axes.
+
 #### Keeping answers in one language
 
 Without help, Qwen4 drops Chinese characters into answers in other languages. In 72 Portuguese answers (12 prompts × 6 seeds), 11 contained CJK text and one fell into a loop of a single character. `--langfix` brought that to 2 answers. `--ban-tokens FILE` never samples the listed token IDs and brought it to 0, with no change in speed and no English filling the gaps. The file takes integers, so llama.cpp `-l ID-inf` lists work as they are. Requests can also ban tokens through `logit_bias` with a value of -100 or below. With bans active, the GPU returns 64 candidates and the banned ones are removed before top-k, as a -inf bias in llama.cpp would do.

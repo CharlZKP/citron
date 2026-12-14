@@ -68,6 +68,7 @@ parser = OptionParser.new do |opts|
     raise OptionParser::InvalidArgument, 'cache-sessions must be positive' unless v.positive?
     server_options[:cache_sessions] = v
   end
+  opts.on('--mmproj FILE', 'Vision projector GGUF: accept images, encoded on the CPU (server only)') { |v| server_options[:mmproj] = v }
   opts.on('--alias NAME', 'Model name served and accepted in requests (default: GGUF general.name)') { |v| server_options[:alias_name] = v }
   opts.on('--cache-ram MIB', Integer, 'Host cache payload budget in MiB (default 8192)') do |v|
     raise OptionParser::InvalidArgument, 'cache-ram must be nonnegative' if v.negative?

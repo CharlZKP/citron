@@ -257,6 +257,10 @@ module Citron
     def extra_transfer_ranges = []
     def attention_shader = 'attention_tile'
     def attention_selection(_x) = [0, @position, @capacity]
+    # RoPE reads one position word per token unless a model packs M-RoPE
+    # sections; then rope_position holds (t, h, w) plus the pool member's.
+    def rope_position = @position
+    def rope_sections = 0
 
     def bits(x) = [x].pack('e').unpack1('L<')
 
@@ -368,7 +372,7 @@ module Citron
       qrot, krot = [[qg, 2*dim, heads, 'q'], [k, dim, kvheads, 'k']].map do |vec, stride, n, name|
         y = alloc(dim * n)
         record(0, n, 5, vec, weight("attn_#{name}_norm.weight").first, y, stride, dim,
-               meta('rope.dimension_count'), @position, @eps, bits(meta('rope.freq_base')))
+               meta('rope.dimension_count'), rope_position, @eps, bits(meta('rope.freq_base')), rope_sections)
         y
       end
       blocks = kvheads * dim / 32

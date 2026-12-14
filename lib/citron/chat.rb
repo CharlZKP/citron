@@ -5,13 +5,19 @@ require_relative 'sampling'
 module Citron
   # Text turns and function calls in the Qwen4 GGUF chat template.
   class Chat
-    attr_reader :tools
+    attr_reader :tools, :images
+
+    # Each image part renders as the template's vision markers; the server
+    # replaces the single <|image_pad|> with the image's tokens.
+    IMAGE_MARKUP = '<|vision_start|><|image_pad|><|vision_end|>'
+    RESERVED = /<\|(?:im_start|im_end|endoftext|vision_start|vision_end|image_pad|video_pad)\|>/
 
     def initialize(messages, tools, choice)
       raise ArgumentError, 'messages must be a nonempty array' unless messages.is_a?(Array) && !messages.empty?
       raise ArgumentError, 'tool_choice must be auto or none' unless %w[auto none].include?(choice)
       raise ArgumentError, 'tools must be an array' unless tools.is_a?(Array)
       @messages = messages
+      @images = []
       @tools = choice == 'none' ? [] : tools
       @schemas = @tools.to_h do |tool|
         f = tool['function'] if tool.is_a?(Hash) && tool['type'] == 'function'
@@ -37,12 +43,19 @@ module Citron
         content = msg['content']
         if content.is_a?(Array)
           content = content.map do |part|
-            raise ArgumentError, 'expected a text content part' unless part.is_a?(Hash) && part['type'] == 'text'
-            checked(part['text'])
+            raise ArgumentError, 'expected a content part object' unless part.is_a?(Hash)
+            case part['type']
+            when 'text' then checked(part['text'])
+            when 'image_url', 'image'
+              @images << Chat.image_bytes(part)
+              IMAGE_MARKUP
+            else raise ArgumentError, "unsupported content part type #{part['type'].inspect}"
+            end
           end.join
         end
         content = '' if content.nil? && role == 'assistant' && msg['tool_calls'].is_a?(Array)
-        content = checked(content)
+        # Array parts were checked one by one and may hold image markup.
+        content = checked(content) unless msg['content'].is_a?(Array)
         if role == 'assistant'
           content = "<think>#{checked(msg.fetch('reasoning_content','')).strip}</think>#{content.strip}"
           calls = msg.fetch('tool_calls', [])
@@ -83,9 +96,28 @@ module Citron
 
     def identifier?(s) = s.is_a?(String) && !s.empty? && !s.match?(/[<>\r\n]/)
 
+    # OpenAI image parts carry a data: URL (image_url.url or image_url as a
+    # string); llama.cpp-style parts may carry base64 in "image" or "data".
+    def self.image_bytes(part)
+      source = part['image_url']
+      source = source['url'] if source.is_a?(Hash)
+      source ||= part['image'] || part['data']
+      raise ArgumentError, 'expected an image data URL' unless source.is_a?(String) && !source.empty?
+      if source.start_with?('data:')
+        header, payload = source.split(',', 2)
+        raise ArgumentError, 'expected a base64 image data URL' unless payload && header.end_with?(';base64')
+        source = payload
+      elsif source.match?(%r{\A[a-z]+://}i)
+        raise ArgumentError, 'remote image URLs are not fetched; send the image as a data URL'
+      end
+      bytes = source.unpack1('m')
+      raise ArgumentError, 'empty image' if bytes.empty?
+      bytes
+    end
+
     def checked(text)
       raise ArgumentError, 'expected text message content' unless text.is_a?(String)
-      raise ArgumentError, 'message contains a reserved turn delimiter' if text.match?(/<\|(?:im_start|im_end|endoftext)\|>/)
+      raise ArgumentError, 'message contains a reserved turn delimiter' if text.match?(RESERVED)
       text
     end
 

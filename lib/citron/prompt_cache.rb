@@ -45,6 +45,7 @@ module Citron
       end
       trim_parked(@session_limit-1, @checkpoints.size*state_bytes)
       @key = key
+      @target.rope_plan = Vision.plan(ids)
       @cached_tokens = @target.position
       fresh = ids.size - @cached_tokens - (limit.zero? ? 1 : 0)
       timings&.start_prompt(fresh, @cached_tokens)

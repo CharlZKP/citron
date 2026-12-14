@@ -6,6 +6,7 @@ require_relative '../citron'
 require_relative 'chat'
 require_relative 'prompt_cache'
 require_relative 'log'
+require_relative 'vision'
 
 module Citron
   class Server
@@ -125,7 +126,7 @@ module Citron
       app&.close
     end
 
-    def initialize(path, context_size:, draft: nil, looped: nil, langfix: false, gpu_index: nil, cache_sessions: 4, cache_ram: 8192, prefill_batch: nil, alias_name: nil,
+    def initialize(path, context_size:, draft: nil, looped: nil, langfix: false, gpu_index: nil, cache_sessions: 4, cache_ram: 8192, prefill_batch: nil, alias_name: nil, mmproj: nil,
                    reasoning: Sampling::DEFAULT_EFFORT, seed: draft ? 42 : 1, max_output_tokens: nil, **sampling_options)
       @reasoning, @seed, @max_output_tokens = reasoning, seed, max_output_tokens
       @sampling_options = sampling_options
@@ -138,6 +139,13 @@ module Citron
       @vocab = Vocab.open(path)
       @end_thinking = Vocab.tokens(@vocab, '</think>').fetch(0)
       @tool_start, @tool_end = %w[<tool_call> </tool_call>].map { |s| Vocab.tokens(@vocab,s).fetch(0) }
+      if mmproj
+        @image_pad = Vocab.tokens(@vocab, '<|image_pad|>').fetch(0)
+        expected = @model.metadata['qwen4exp.ple.image_token_id']
+        raise ArgumentError, "unexpected image token #{@image_pad}" if expected && expected != @image_pad
+        @vision = Vision::Encoder.new(mmproj, @vocab, @model.metadata.fetch('qwen4exp.embedding_length'))
+        @mmproj = mmproj
+      end
       @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,prefill_batch:prefill_batch)
       @slot = Mutex.new
       @created = Time.now.to_i
@@ -153,6 +161,7 @@ module Citron
       Log.info('srv', 'load_model', format('model %s, %d file(s), %.2f GiB', File.basename(@model.path), shards.size, gib))
       Log.info('srv', 'load_model', "initializing, n_slots = 1, n_ctx_slot = #{@capacity}, kv_cache = '#{kv}', alias = '#{@name}'")
       Log.info('srv', 'load_model', "draft model '#{File.basename(@draft)}' (DFlash2)") if @draft
+      Log.info('srv', 'load_model', "vision projector '#{File.basename(@mmproj)}' (CPU)") if @vision
       Log.info('srv', 'init', "reasoning effort = #{@reasoning}#{bans.positive? ? ", banned tokens = #{bans}" : ''}")
       Log.info('srv', 'init', 'GPU weights load on the first request (a few seconds)')
       Log.info('srv', 'server_run_i', 'model loaded')
@@ -160,6 +169,7 @@ module Citron
 
     def close
       @cache.close
+      @vision&.close
       Vocab.close(@vocab)
     end
 
@@ -228,7 +238,7 @@ module Citron
 
     def properties
       {role: 'model', model_alias: @name, model_path: File.basename(@model.path), total_slots: 1,
-       modalities: {vision: false, audio: false, video: false},
+       modalities: {vision: !@vision.nil?, audio: false, video: false},
        chat_template: @model.metadata['tokenizer.chat_template'],
        chat_template_caps: {reasoning_effort_levels: Sampling::EFFORTS},
        default_generation_settings: {n_ctx: @capacity, params: {reasoning_effort: @reasoning, seed: @seed,
@@ -275,6 +285,7 @@ module Citron
       text = chat ? conversation.prompt(sampling) : data['prompt']
       raise ArgumentError, 'expected a nonempty text prompt' unless text.is_a?(String) && !text.empty?
       ids = Vocab.tokens(@vocab, text)
+      ids = expand_images(ids, conversation.images) if chat && !conversation.images.empty?
       room = @capacity - ids.length
       raise ArgumentError, "prompt has #{ids.length} tokens with a context size of #{@capacity}" unless room.positive?
       pre_encode = data['n_predict'] == 0 && !data.key?('max_tokens') && !data.key?('max_completion_tokens')
@@ -321,6 +332,24 @@ module Citron
       else
         complete_response(res, base, chat, generate)
       end
+    end
+
+    # Swap each <|image_pad|> for the image's virtual token IDs (see Vision).
+    def expand_images(ids, images)
+      raise ArgumentError, 'this server has no vision projector (start it with --mmproj)' unless @vision
+      pads = ids.each_index.select { |i| ids[i] == @image_pad }
+      raise ArgumentError, 'image markers do not match the images' unless pads.size == images.size
+      out = []
+      last = 0
+      pads.zip(images).each do |at, bytes|
+        started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        image = @vision.encode(bytes)
+        Log.info('srv', 'process_chun', format('image: %d tokens, %d positions, encoded in %.2f s', image.tokens, image.n_pos,
+                                                Process.clock_gettime(Process::CLOCK_MONOTONIC) - started))
+        out.concat(ids[last...at], image.ids)
+        last = at + 1
+      end
+      out.concat(ids[last..])
     end
 
     def stream_response(res, base, chat, include_usage, live_timings, generate)

@@ -107,10 +107,7 @@ module Citron
         widths.each do |width, mode|
           while width > 1 && pos+width < ids.size
             embedding.write_inputs(active,ids.slice(pos,width))
-            positions = (pos...pos+width).to_a.pack('L<*')
-            active[0...-1].each do |g,_,arena|
-              arena[g.position*4,positions.bytesize] = positions
-            end
+            Qwen4Verifier.write_positions(active[0...-1],pos,width,nil)
             Compute.check(Compute.run_chain(chain,active.size-1,mode))
             collect_gpu_times(active[0...-1], :prompt_times, full_times) if full_times && mode == 1
             pos += width
@@ -128,10 +125,7 @@ module Citron
         loop do
           prefill_seconds = clock-prompt_start if pos == ids.size-1
           embedding.write_inputs(active,[id])
-          position = [pos].pack('L<')
-          active.each do |g,_,arena|
-            arena[g.position*4,4] = position
-          end
+          Qwen4Verifier.write_positions(active,pos,1,nil)
           pos += 1
           graphs.last.write_langfix_phase(active.last.last,phase,[id]) if phase && pos >= ids.size
           if history && pos >= ids.size
