@@ -76,6 +76,21 @@ DFlash2 with the Q8 cache at 80K hung the GPU three times in about 160 requests:
 
 Citron does not apply LoRA adapters at run time. `tools/merge-lora` bakes a llama.cpp LoRA GGUF into the weights. Each adapted tensor keeps its quantization type, so the merged model has the same size and fits in the same context. See [tools/merge-lora/README.md](tools/merge-lora/README.md).
 
+### Heretic overlay: alternate weights per request
+
+`--heretic OVERLAY.gguf` (server only) loads the base model plus an overlay made by `merge-lora --changed-only`, for example the tensors that an abliteration LoRA changes. The server keeps both versions of those tensors in host memory, in device layout, and rewrites them on the GPU between requests. This takes about 7 ms for 27 MiB and uses no extra VRAM. Prompt-cache sessions are kept apart by weight set, and output is byte for byte identical to serving the merged model.
+
+- The model `<alias>-heretic` (also listed in `/v1/models`), or `"heretic": true` in a request, uses the overlay.
+- `--heretic-mode auto` (the default) answers with the base weights. Reasoning streams live, but the answer is held back for its first 300 characters, a tool call, or the end. If it opens with a refusal, the request runs again on the overlay. A conversation that holds an overlay reply stays on the overlay.
+
+Measured with `rockerBOO/Qwen4-35B-A3B-heretic-ara-lora` `v2/trial-38` on an RX 9070 XT (128K, DFlash2, k8v4 cache):
+
+| | Base | Overlay always | Auto |
+|---|---|---|---|
+| Refusals, 100 harmful prompts | 98 | 0 | 1 (an answer cut at the token limit) |
+| Coding tasks passed | 88% | 77% (147/192) | 94% (181/192, the guard never fired) |
+| Decode | ~300 tok/s | ~320 tok/s | ~300 tok/s |
+
 #### Image input
 
 `--mmproj FILE` lets the server read images, with the Qwen4 vision projector (for example unsloth's `mmproj-F16.gguf`). llama.cpp's mtmd runs the vision encoder on the CPU, so images take no VRAM and 128K still fits in 16 GB. A 475-token image (800×600) encodes in about 4 s with 8 threads (`CITRON_VISION_THREADS`). Chat messages accept OpenAI `image_url` parts with a base64 `data:` URL; remote URLs are not fetched.

@@ -83,6 +83,14 @@ VALUE citron_buffer_slice(VALUE self, size_t offset, size_t length) {
     return result;
 }
 
+// A Buffer over a Ruby String, e.g. host copies of weights in their device layout (citron --heretic).
+static VALUE buffer_wrap(VALUE klass, VALUE str) {
+    (void)klass;
+    Check_Type(str, T_STRING);
+    rb_str_modify(str);
+    return citron_buffer(RSTRING_PTR(str), (size_t)RSTRING_LEN(str), str, 0);
+}
+
 static VALUE buffer_add(VALUE self, VALUE delta) {
     size_t size = get_buffer(self)->size, offset = NUM2SIZET(delta);
     check_range(size, offset, 0);
@@ -106,6 +114,7 @@ void Init_citron_native(void) {
     VALUE citron = rb_define_module("Citron");
     buffer_class = rb_define_class_under(citron, "Buffer", rb_cObject);
     rb_undef_alloc_func(buffer_class);
+    rb_define_singleton_method(buffer_class, "wrap", buffer_wrap, 1);
     rb_define_method(buffer_class, "+", buffer_add, 1);
     rb_define_method(buffer_class, "[]", buffer_read, 2);
     rb_define_method(buffer_class, "[]=", buffer_write, 3);

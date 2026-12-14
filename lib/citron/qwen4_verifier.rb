@@ -285,6 +285,31 @@ module Citron
       @active.flat_map { |g,ctx,_| g.transfer_kv(ctx,tokens,reader) }
     end
 
+    # Run-time weight replacement (citron --heretic): the group graph that holds a tensor.
+    def weight_owner(name)
+      @active.each { |g,ctx,_| return [g,ctx] if g.weight_slot(name) }
+      nil
+    end
+
+    def read_weight(name)
+      g,ctx = owner!(name)
+      g.read_weight(ctx,name)
+    end
+
+    def write_weight(name, data)
+      g,ctx = owner!(name)
+      g.write_weight(ctx,name,data)
+    end
+
+    def device_bytes(io, tensor)
+      g, = owner!(tensor.name)
+      g.device_bytes(io,tensor)
+    end
+
+    private def owner!(name)
+      weight_owner(name) || raise(ArgumentError, "#{name} is not a weight of this model")
+    end
+
     def snapshot
       if @deferred_restore
         Compute.check(Compute.run_chain(@chain,@active.size-1,@deferred_restore))

@@ -131,6 +131,12 @@ module Citron
             ranges << @kv_scratch
           end
           arena = Compute::TransferArena.new(ctx,ranges + extra_transfer_ranges + (lifetime ? @zero : []))
+          # Host staging for rewriting weights in place between requests (--heretic): the KV
+          # scratch, or else the largest recurrent-state range, both idle at that point.
+          if lifetime
+            scratch = @kv_scratch || @zero.max_by(&:last)
+            @swap_scratch = [scratch.first*4, [scratch.last*4, 1024**2].min & ~3] if scratch
+          end
           if previous
             Compute.link(ctx, previous.first, @input * 4, previous.last * 4, input_width * 4)
           else
@@ -197,6 +203,34 @@ module Citron
       end
       label = "#{label}_replay" if i.positive? && @dispatches[i].equal?(@dispatches[i-1])
       label
+    end
+
+    # Weights replaced at run time (citron --heretic). Names are full GGUF tensor names.
+    def weight_slot(name) = @weights[name]
+
+    def weight_slot_bytes(name)
+      _,t,expand = @weights.fetch(name)
+      weight_row_bytes(t,expand) * t.dims.drop(1).reduce(1, :*)
+    end
+
+    # The bytes another GGUF's tensor takes in this graph's device layout.
+    def device_bytes(io, tensor)
+      _,t,expand = @weights.fetch(tensor.name)
+      raise ArgumentError, "#{tensor.name}: #{tensor.type} #{tensor.dims} does not match #{t.type} #{t.dims}" unless tensor.type == t.type && tensor.dims == t.dims
+      data = "\0".b * weight_slot_bytes(tensor.name)
+      Weights.load(io, tensor, Buffer.wrap(data), expand, tile_words: weight_layout(t))
+      data
+    end
+
+    def read_weight(ctx, name)
+      raise 'no staging range for weight transfers' unless @swap_scratch
+      Compute.transfer_kv(ctx, @weights.fetch(name).first*4, *@swap_scratch, weight_slot_bytes(name), nil)
+    end
+
+    def write_weight(ctx, name, data)
+      raise 'no staging range for weight transfers' unless @swap_scratch
+      raise ArgumentError, "#{name}: wrong size" unless data.bytesize == weight_slot_bytes(name)
+      Compute.transfer_kv(ctx, @weights.fetch(name).first*4, *@swap_scratch, data.bytesize, data)
     end
 
     private

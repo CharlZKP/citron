@@ -12,7 +12,8 @@ module Citron
     attr_reader :cached_tokens
 
     def initialize(model, vocab, capacity, draft: nil, looped: nil, langfix: false, gpu_index: nil, sessions: 4, ram_mib: 8192, prefill_batch: nil,
-                   dflash2_width: 8, dflash2_confidence: 0.35)
+                   dflash2_width: 8, dflash2_confidence: 0.35, heretic: nil)
+      @heretic = heretic && GGUF.new(heretic)
       raise ArgumentError, 'DFlash2 width must be 2, 4 or 8' unless [2,4,8].include?(dflash2_width)
       raise ArgumentError, 'DFlash2 confidence must be between 0 and 1' unless (0.0..1.0).cover?(dflash2_confidence)
       @dflash2_width, @dflash2_confidence = dflash2_width, dflash2_confidence
@@ -36,9 +37,14 @@ module Citron
       @checkpoints = {}
     end
 
-    def generate(ids, limit, sampling:, seed:, reuse:, key: nil, timings: nil, &emit)
+    attr_reader :weights_mode
+
+    def generate(ids, limit, sampling:, seed:, reuse:, key: nil, timings: nil, weights: :normal, &emit)
       sampling = sampling.for_generation(@vocab, ids)
       bind(sampling,ids.size-1)
+      use_weights(weights)
+      # KV and recurrent state depend on the weights: heretic sessions never share a key with normal ones.
+      key = "heretic\0#{key}" if weights == :heretic
       boundary = ids.size - 1
       position = select_session(key,ids,boundary,reuse)
       unless position == @target.position
@@ -124,7 +130,36 @@ module Citron
         draft&.run(buffers:target.draft_buffers,lifetime:@lifetime) { |handle| @drafter = handle }
       end
       @configuration = key
+      load_overlay
       Log.info('srv', 'load_model', format('GPU ready in %.1f s', Process.clock_gettime(Process::CLOCK_MONOTONIC) - started))
+    end
+
+    # --heretic: keep both versions of each overlay tensor in host memory, in device layout. A fresh
+    # graph always starts with the model's own weights.
+    def load_overlay
+      @weights_mode = :normal
+      return unless @heretic
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @overlay = {}
+      File.open(@heretic.path,'rb') do |io|
+        @heretic.tensors.each_value do |t|
+          @overlay[t.name] = [@target.read_weight(t.name), @target.device_bytes(io,t)]
+        end
+      end
+      identical = @overlay.count { |_,(a,b)| a == b }
+      Log.info('srv', 'load_model', format('heretic overlay: %d tensors, %.1f MiB each way%s, ready in %.2f s', @overlay.size,
+                                           @overlay.sum { |_,(a,_)| a.bytesize } / 1048576.0,
+                                           identical.zero? ? '' : " (#{identical} identical to the model)",
+                                           Process.clock_gettime(Process::CLOCK_MONOTONIC) - started))
+    end
+
+    def use_weights(mode)
+      raise ArgumentError, 'this server has no heretic weights (start it with --heretic)' if mode == :heretic && !@overlay
+      return if mode == @weights_mode
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @overlay.each { |name,pair| @target.write_weight(name, pair[mode == :heretic ? 1 : 0]) }
+      @weights_mode = mode
+      Log.info('srv', 'weights', format('switched to %s weights in %.0f ms', mode, (Process.clock_gettime(Process::CLOCK_MONOTONIC) - started)*1000))
     end
 
     def reusable(tokens, checkpoints, ids, boundary)

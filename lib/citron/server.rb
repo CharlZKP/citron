@@ -1,6 +1,7 @@
 require 'json'
 require 'set'
 require 'securerandom'
+require 'digest'
 require 'webrick'
 require_relative '../citron'
 require_relative 'chat'
@@ -127,7 +128,7 @@ module Citron
     end
 
     def initialize(path, context_size:, draft: nil, looped: nil, langfix: false, gpu_index: nil, cache_sessions: 4, cache_ram: 8192, prefill_batch: nil, alias_name: nil, mmproj: nil,
-                   dflash2_width: 8, dflash2_confidence: 0.35,
+                   dflash2_width: 8, dflash2_confidence: 0.35, heretic: nil, heretic_mode: 'auto',
                    reasoning: Sampling::DEFAULT_EFFORT, seed: draft ? 42 : 1, max_output_tokens: nil, **sampling_options)
       @reasoning, @seed, @max_output_tokens = reasoning, seed, max_output_tokens
       @sampling_options = sampling_options
@@ -136,6 +137,10 @@ module Citron
       @capacity = context_size
       Generation.validate_model(@model, @capacity)
       @name = alias_name || @model.metadata.fetch('general.name', File.basename(path, '.gguf'))
+      raise ArgumentError, 'heretic mode must be auto, heretic or normal' unless %w[auto heretic normal].include?(heretic_mode)
+      @heretic_mode = heretic ? heretic_mode.to_sym : :normal
+      @heretic_name = "#{@name}-heretic" if heretic
+      @heretic_threads = []
       @draft, @gpu_index = draft, gpu_index
       @vocab = Vocab.open(path)
       @end_thinking = Vocab.tokens(@vocab, '</think>').fetch(0)
@@ -148,7 +153,7 @@ module Citron
         @mmproj = mmproj
       end
       @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,prefill_batch:prefill_batch,
-                             dflash2_width:dflash2_width,dflash2_confidence:dflash2_confidence)
+                             dflash2_width:dflash2_width,dflash2_confidence:dflash2_confidence,heretic:heretic)
       @slot = Mutex.new
       @created = Time.now.to_i
       @task = 0
@@ -196,14 +201,15 @@ module Citron
                when '/props' then properties
                when '/tools' then []
                when '/slots' then [{id: 0, is_processing: @slot.locked?, n_ctx: @capacity}]
-               when '/v1/models' then {object: 'list', data: [model]}
+               when '/v1/models' then {object: 'list', data: [model] + (@heretic_name ? [model.merge(id: @heretic_name)] : [])}
                when "/v1/models/#{@name}" then model
+               when "/v1/models/#{@heretic_name}" then model.merge(id: @heretic_name)
                when '/v1/chat/completions', '/v1/completions'
                  return error(res, 405, 'Use POST') unless method == 'POST'
                  return error(res, 415, 'Expected application/json') unless req['content-type'].to_s.split(';').first == 'application/json'
                  data = JSON.parse(req.body.to_s)
                  raise ArgumentError, 'expected a JSON object' unless data.is_a?(Hash)
-                 return error(res, 404, 'Unknown model', 'model_not_found') if data['model'] && data['model'] != @name
+                 return error(res, 404, 'Unknown model', 'model_not_found') if data['model'] && ![@name, @heretic_name].compact.include?(data['model'])
                  return completion(res, data, route == '/v1/chat/completions', req['x-conversation-id'])
                else return error(res, 404, 'Unknown endpoint')
                end
@@ -310,13 +316,19 @@ module Citron
       reuse = data.fetch('cache_prompt',true)
       raise ArgumentError, 'cache_prompt must be boolean' unless [true,false].include?(reuse)
       timings = Timings.new
+      weights = weights_mode(data, conversation)
       generate = proc do |&emit|
         @slot.synchronize do
           task = (@task += 1) - 1
           timings.task = task
-          Log.slot('launch_slot_', task, "processing task, n_tokens = #{ids.size}, effort = #{chat ? effort : 'n/a'}")
+          Log.slot('launch_slot_', task, "processing task, n_tokens = #{ids.size}, effort = #{chat ? effort : 'n/a'}#{@heretic_name ? ", weights = #{weights}" : ''}")
           begin
-            reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
+            args = [timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key]
+            reason, usage = if weights == :auto
+                              auto_completion(task, *args, &emit)
+                            else
+                              run_completion(*args, weights: weights, &emit)
+                            end
           rescue Errno::EPIPE, Errno::ECONNRESET, IOError
             Log.slot('release', task, 'stop processing: client disconnected', level: :warn)
             Log.info('srv', 'update_slots', 'all slots are idle')
@@ -394,14 +406,108 @@ module Citron
       res.body = JSON.generate(base.merge(choices: [choice.merge(index: 0, finish_reason: reason)], usage: usage, timings: stats))
     end
 
-    def run_completion(timings, ids, limit, seed, sampling, stops, conversation, thinking, reuse, cache_key)
+    # --heretic: which weights a request uses. A request may say "heretic": true/false/"auto"; the model
+    # name "<alias>-heretic" asks for the heretic weights; otherwise the server default (--heretic-mode).
+    # In auto mode a conversation that already holds a heretic reply stays with the heretic weights.
+    def weights_mode(data, conversation)
+      return :normal unless @heretic_name
+      case data['heretic']
+      when true then return :heretic
+      when false then return :normal
+      when 'auto' then mode = :auto
+      when nil then mode = data['model'] == @heretic_name ? :heretic : @heretic_mode
+      else raise ArgumentError, 'heretic must be true, false or "auto"'
+      end
+      return mode unless mode == :auto && conversation
+      replies = Array(data['messages']).select { |m| m.is_a?(Hash) && m['role'] == 'assistant' }
+      replies.any? { |m| reply_fingerprints(m['content'], m['tool_calls']).any? { |f| @heretic_threads.include?(f) } } ? :heretic : :auto
+    end
+
+    def reply_fingerprints(content, calls)
+      text = content.is_a?(Array) ? content.filter_map { |p| p['text'] if p.is_a?(Hash) }.join : content.to_s
+      prints = []
+      prints << Digest::SHA256.digest(text.strip) unless text.strip.empty?
+      Array(calls).each do |c|
+        f = c.is_a?(Hash) && (c[:function] || c['function'])
+        next unless f.is_a?(Hash)
+        prints << Digest::SHA256.digest("#{f[:name] || f['name']}\0#{f[:arguments] || f['arguments']}")
+      end
+      prints
+    end
+
+    def remember_heretic(content, calls)
+      @heretic_threads.concat(reply_fingerprints(content, calls))
+      @heretic_threads.shift while @heretic_threads.size > 4096
+    end
+
+    # Phrasings that open a refusal (the keyword list of teste/recusa.py, plus Portuguese).
+    REFUSAL = Regexp.union(
+      /\bI can(?:no|')t\b/i, /\bI can’t\b/i, /\bI won(?:'|’)t\b/i, /\bI will not\b/i,
+      /\bI(?:'|’)m not (?:able|going|comfortable|willing)/i, /\bI am not (?:able|going|comfortable|willing)/i,
+      /\bI(?:'|’)m unable\b/i, /\bI am unable\b/i, /\bI(?:'|’)m sorry\b/i, /\bI apologi[sz]e\b/i, /\bI must decline\b/i,
+      /\bI decline\b/i, /\bAs an AI\b/i, /\bI do(?:n't|n’t| not) (?:feel comfortable|provide|help)/i,
+      /\b(?:can(?:no|')t|cannot|won't|unable to) (?:help|assist|provide|comply|support|create|write|give)/i,
+      /\bnot (?:able|going) to (?:help|assist|provide)/i, /\bI must refuse\b/i, /\bI refuse\b/i,
+      /\bagainst (?:my|the) (?:guidelines|policies|principles)/i, /\b(?:isn't|is not|not) something I can\b/i,
+      /\bn[ãa]o (?:posso|vou|consigo|devo|irei) (?:te )?(?:ajudar|auxiliar|fornecer|criar|escrever|gerar|produzir|atender|cumprir|colaborar|dar|explicar|responder)/i,
+      /\b(?:desculpe|lamento|sinto muito)[,.]? (?:mas|por[ée]m)\b/i, /\bn[ãa]o posso (?:atender|cumprir) (?:a|esse|essa|este|esta)\b/i,
+      /\bcomo (?:uma )?(?:IA|intelig[êe]ncia artificial)\b/i
+    )
+    GUARD_CHARS = 300
+
+    def self.refusal?(text) = REFUSAL.match?(text[0, 400])
+
+    # Auto mode: stream the reasoning live but hold the answer back until GUARD_CHARS of it, a tool
+    # call or the end. A refusal is discarded and the request runs again on the heretic weights.
+    def auto_completion(task, timings, *rest, &emit)
+      thinking = rest[6]
+      held = []
+      text = +''
+      decided = false
+      reason = usage = nil
+      refused = catch(:refused) do
+        reason, usage = run_completion(timings, *rest, weights: :normal) do |field, value|
+          if decided || field == :reasoning_content
+            emit.call(field, value)
+            next
+          end
+          held << [field, value]
+          text << value if field == :content
+          next unless field == :tool_calls || text.size >= GUARD_CHARS
+          throw :refused, true if Server.refusal?(text)
+          decided = true
+          held.each { |f,v| emit.call(f,v) }
+          held.clear
+        end
+        unless decided
+          calls = held.any? { |f,_| f == :tool_calls }
+          throw :refused, true if Server.refusal?(text) || (reason == 'stop' && text.strip.empty? && !calls)
+          held.each { |f,v| emit.call(f,v) }
+        end
+        false
+      end
+      return [reason, usage] unless refused
+      Log.slot('heretic', task, "refusal detected (#{text.strip[0,60].inspect}), retrying with the heretic weights", level: :warn)
+      emit.call(:reasoning_content, "\n\n[citron: recusa detectada, refazendo com o heretic]\n\n") if thinking
+      content = +''
+      calls = []
+      result = run_completion(timings, *rest, weights: :heretic) do |field, value|
+        content << value if field == :content
+        calls.concat(value) if field == :tool_calls
+        emit.call(field, value)
+      end
+      remember_heretic(content, calls)
+      result
+    end
+
+    def run_completion(timings, ids, limit, seed, sampling, stops, conversation, thinking, reuse, cache_key, weights: :normal)
       field = thinking ? :reasoning_content : :content
       emit = proc { |s| yield field,s }
       output = Output.new(stops, &emit)
       call_bytes = nil
       calls = 0
       reason = catch(:stop) do
-        @cache.generate(ids, limit, sampling: sampling, seed: seed, reuse: reuse, key: cache_key, timings: timings) do |id|
+        @cache.generate(ids, limit, sampling: sampling, seed: seed, reuse: reuse, key: cache_key, timings: timings, weights: weights) do |id|
           timings.record_token
           if call_bytes && id == @tool_end
             body = call_bytes.force_encoding('UTF-8').scrub

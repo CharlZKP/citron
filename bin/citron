@@ -70,6 +70,8 @@ parser = OptionParser.new do |opts|
   end
   opts.on('--mmproj FILE', 'Vision projector GGUF: accept images, encoded on the CPU (server only)') { |v| server_options[:mmproj] = v }
   opts.on('--alias NAME', 'Model name served and accepted in requests (default: GGUF general.name)') { |v| server_options[:alias_name] = v }
+  opts.on('--heretic FILE', 'Overlay GGUF (tools/merge-lora --changed-only): alternate weights swapped in per request (server only)') { |v| server_options[:heretic] = v }
+  opts.on('--heretic-mode MODE', 'auto (default: retry refusals with the overlay), heretic or normal; the model <alias>-heretic always uses it') { |v| server_options[:heretic_mode] = v }
   opts.on('--cache-ram MIB', Integer, 'Host cache payload budget in MiB (default 8192)') do |v|
     raise OptionParser::InvalidArgument, 'cache-ram must be nonnegative' if v.negative?
     server_options[:cache_ram] = v
