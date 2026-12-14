@@ -42,6 +42,10 @@ For this model, Citron's automatic prompt batch is 4,096 once the context reache
 | 80K, `--prefill-batch 512`, DFlash2 Q8, 70,084-token prompt | 15.9 GB | 3,702 tok/s | 287 tok/s |
 | 80K with DFlash2, short prompts | 15.9 GB | — | 373 code / 174 Portuguese prose |
 
+#### LoRA adapters
+
+Citron does not apply LoRA adapters at run time. `tools/merge-lora` bakes a llama.cpp LoRA GGUF into the weights. Each adapted tensor keeps its quantization type, so the merged model has the same size and fits in the same context. See [tools/merge-lora/README.md](tools/merge-lora/README.md).
+
 #### Keeping answers in one language
 
 Without help, Qwen4 drops Chinese characters into answers in other languages. In 72 Portuguese answers (12 prompts × 6 seeds), 11 contained CJK text and one fell into a loop of a single character. `--langfix` brought that to 2 answers. `--ban-tokens FILE` never samples the listed token IDs and brought it to 0, with no change in speed and no English filling the gaps. The file takes integers, so llama.cpp `-l ID-inf` lists work as they are. Requests can also ban tokens through `logit_bias` with a value of -100 or below. With bans active, the GPU returns 64 candidates and the banned ones are removed before top-k, as a -inf bias in llama.cpp would do.
