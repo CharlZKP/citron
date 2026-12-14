@@ -337,6 +337,29 @@ void cache_write_pair() {
         barrier();
     }
     vec2 scales=vec2(scratch[0],scratch[32])/(q4 ? 7.0 : 127.0);
+    if(q4) {
+        // Search the scale that minimizes each block's squared error over
+        // codes -8..7, starting from max/7 and shrinking it.
+        barrier();
+        float x=readf(source+lane), amax=scales[lane/32];
+        vec2 best=vec2(1.0/0.0), chosen=scales;
+        for(uint c=0;c<10;c++) {
+            float scale=amax*(1.0-0.04*float(c));
+            float q=scale==0 ? 0 : clamp(roundEven(x/scale),-8.0,7.0);
+            float e=x-q*scale;
+            scratch[lane]=e*e;
+            barrier();
+            for(uint s=16;s>0;s/=2) {
+                if(lane%32<s) scratch[lane]+=scratch[lane+s];
+                barrier();
+            }
+            vec2 err=vec2(scratch[0],scratch[32]);
+            for(uint b=0;b<2;b++) if(err[b]<best[b]) { best[b]=err[b]; chosen[b]=scales[b]*(1.0-0.04*float(c)); }
+            barrier();
+        }
+        // The scale is stored in FP16; quantize with the stored value.
+        scales=unpackHalf2x16(packHalf2x16(chosen));
+    }
     if(lane==0) w[head+kv_scale_offset(q4)+pair]=packHalf2x16(scales);
     if(q4) {
         if(lane<8) {
@@ -344,7 +367,7 @@ void cache_write_pair() {
             uint bits=0;
             for(uint i=0;i<8;i++) {
                 float x=readf(source+lane*8+i);
-                int code=clamp(int(roundEven(scale==0 ? 0 : x/scale)),-7,7);
+                int code=clamp(int(roundEven(scale==0 ? 0 : x/scale)),-8,7);
                 bits|=(uint(code)&15u)<<(4*i);
             }
             w[head+pair*8+lane]=bits;
