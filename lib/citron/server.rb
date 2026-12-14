@@ -11,21 +11,55 @@ module Citron
   class Server
     class Timings
       attr_reader :predicted_n
+      attr_accessor :task
+
+      # Live console lines while a request runs, as llama-server prints them:
+      # prompt progress once reading takes a while, then the generation rate
+      # every few seconds (CITRON_LOG_INTERVAL, default 3) after 100 tokens.
+      INTERVAL_MS = 1000 * Float(ENV.fetch('CITRON_LOG_INTERVAL', '3'))
+      PROMPT_AFTER_MS = 1000.0
+      PROMPT_EVERY_MS = 500.0
 
       def start_prompt(fresh, cached)
         @prompt_n, @cache_n = fresh, cached
+        @prompt_done = 0
         @predicted_n = 0
-        @start = clock
+        @draft = nil
+        @start = @prompt_logged = clock
+      end
+
+      def prefill_progress(n)
+        @prompt_done += n
+        now = clock
+        return unless task && now - @start >= PROMPT_AFTER_MS && now - @prompt_logged >= PROMPT_EVERY_MS
+        @prompt_logged = now
+        total = @cache_n + @prompt_n
+        Log.slot('print_timing', task, format('prompt processing, n_tokens = %6d, progress = %.2f, t = %6.2f s / %.2f tokens per second',
+                                              @prompt_done, total.positive? ? (@cache_n + @prompt_done).fdiv(total) : 0.0,
+                                              (now - @start) / 1000, 1000 * @prompt_done / (now - @start)))
       end
 
       def finish_prompt
-        @decode_start = clock
+        @decode_start = @gen_logged = clock
+        @gen_logged_n = 0
       end
 
       def record_token
         @predicted_n += 1
         @last_token = clock
+        return unless task && @predicted_n >= 100 && @last_token - @gen_logged >= INTERVAL_MS
+        window = 1000 * (@predicted_n - @gen_logged_n) / (@last_token - @gen_logged)
+        @gen_logged, @gen_logged_n = @last_token, @predicted_n
+        Log.slot('print_timing', task, format('n_gen = %6d, tg = %6.2f t/s, tg_3s = %6.2f t/s',
+                                              @predicted_n, 1000 * (@predicted_n - 1) / (@last_token - @decode_start), window))
       end
+
+      # DFlash2 rounds, proposed and accepted draft tokens for the summary.
+      def record_draft(rounds, proposed, accepted)
+        @draft = {rounds: rounds, proposed: proposed, accepted: accepted}
+      end
+
+      def draft = @draft
 
       def to_h
         prompt_ms = @prompt_n.positive? ? @decode_start - @start : 0.0
@@ -266,6 +300,7 @@ module Citron
       generate = proc do |&emit|
         @slot.synchronize do
           task = (@task += 1) - 1
+          timings.task = task
           Log.slot('launch_slot_', task, "processing task, n_tokens = #{ids.size}, effort = #{chat ? effort : 'n/a'}")
           begin
             reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
@@ -275,7 +310,7 @@ module Citron
             raise
           end
           stats = timings.to_h
-          Log.timings(task, stats)
+          Log.timings(task, stats, timings.draft)
           Log.slot('release', task, "stop processing: n_tokens = #{ids.size + stats[:predicted_n]}, finish = #{reason}")
           Log.info('srv', 'update_slots', 'all slots are idle')
           [reason, usage, stats]

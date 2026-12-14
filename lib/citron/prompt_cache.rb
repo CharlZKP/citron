@@ -57,6 +57,7 @@ module Citron
           @drafter.rewind(nil)
         end
         @target.prefill(ids.slice(pos,stop-pos)) do |first,n|
+          timings&.prefill_progress(n)
           next unless @drafter
           offset = [stop-2048-first,0].max
           retained = [n-2048,0].max
@@ -79,8 +80,9 @@ module Citron
       if @drafter
         @drafter.inject(boundary,1,defer:true)
         adaptive = DFlash2::AdaptiveWindow.new if sampling.greedy_throughout?
-        DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
-                       Random.new(seed ^ 0x85ebca6b),0.35,adaptive,&emit)
+        rounds,_,proposed,accepted,_ = DFlash2.decode(@target,@drafter,@vocab,token,limit,@capacity,8,sampling,rng,
+                                                      Random.new(seed ^ 0x85ebca6b),0.35,adaptive,&emit)
+        timings&.record_draft(rounds,proposed,accepted)
       else
         limit.times do |i|
           break if Vocab.eog?(@vocab,token)

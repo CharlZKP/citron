@@ -40,7 +40,7 @@ module Citron
     end
 
     # The four print_timing lines llama-server writes after each request.
-    def timings(task, stats)
+    def timings(task, stats, draft = nil)
       prompt_n, prompt_ms = stats[:prompt_n], stats[:prompt_ms]
       decode_n, decode_ms = stats[:predicted_n], stats[:predicted_ms]
       per = ->(ms, n) { n.positive? ? ms / n : 0.0 }
@@ -50,6 +50,10 @@ module Citron
                                         decode_ms, decode_n, stats[:predicted_per_token_ms], stats[:predicted_per_second]))
       slot('print_timing', task, format('      total time = %10.2f ms / %5d tokens', prompt_ms + decode_ms, prompt_n + decode_n))
       slot('print_timing', task, format('    cached tokens = %10d', stats[:cache_n])) if stats[:cache_n].to_i.positive?
+      return unless draft && draft[:proposed].positive?
+      slot('print_timing', task, format('draft acceptance = %0.5f (%5d accepted / %5d generated), mean len = %5.2f',
+                                        draft[:accepted].fdiv(draft[:proposed]), draft[:accepted], draft[:proposed],
+                                        draft[:rounds].positive? ? 1 + draft[:accepted].fdiv(draft[:rounds]) : 1.0))
     end
   end
 end
