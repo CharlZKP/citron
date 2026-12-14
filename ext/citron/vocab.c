@@ -1,6 +1,9 @@
 #include "bindings.h"
 #undef DEPRECATED
 #include "llama.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static VALUE vocab_class;
 static void free_model(void *ptr) {
@@ -24,7 +27,18 @@ static const struct llama_vocab *vocabulary(VALUE value) {
     return llama_model_get_vocab(model);
 }
 
+// llama.cpp prints every metadata key and control token while loading the
+// vocabulary; keep warnings and errors only. CITRON_LLAMA_LOG=1 shows all.
+static enum ggml_log_level last_level = GGML_LOG_LEVEL_INFO;
+static void quiet_log(enum ggml_log_level level, const char *text, void *data) {
+    (void) data;
+    if (level != GGML_LOG_LEVEL_CONT) last_level = level;
+    if (last_level == GGML_LOG_LEVEL_WARN || last_level == GGML_LOG_LEVEL_ERROR) fputs(text, stderr);
+}
+
 static VALUE vocab_open(VALUE self, VALUE path) {
+    const char *verbose = getenv("CITRON_LLAMA_LOG");
+    if (!verbose || strcmp(verbose, "1") != 0) llama_log_set(quiet_log, NULL);
     struct llama_model_params params = llama_model_default_params();
     params.vocab_only = true;
     struct llama_model **model;

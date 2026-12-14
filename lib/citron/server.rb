@@ -5,6 +5,7 @@ require 'webrick'
 require_relative '../citron'
 require_relative 'chat'
 require_relative 'prompt_cache'
+require_relative 'log'
 
 module Citron
   class Server
@@ -76,11 +77,15 @@ module Citron
     def self.listen(path, host: '127.0.0.1', port: 8080, **options)
       ui = UI_DIRS.find { |dir| File.file?(File.join(dir, 'index.html')) }
       raise ArgumentError, 'Build the llama.cpp chat UI with rake chat_ui' unless ui
+      Log.info('srv', 'llama_server', 'initializing ...')
+      Log.info('srv', 'load_model', "loading model '#{path}'")
       app = new(path, **options)
       server = app.http(host, port, ui)
       yield server if block_given?
+      app.describe
       url_host = host.include?(':') ? "[#{host}]" : host
-      warn "Citron chat UI at http://#{url_host}:#{port}/"
+      Log.info('srv', 'server_on_li', "listening on http://#{url_host}:#{port}")
+      Log.info('srv', 'update_slots', 'all slots are idle')
       server.start
     ensure
       app&.close
@@ -102,6 +107,21 @@ module Citron
       @cache = PromptCache.new(@model,@vocab,@capacity,draft:draft,looped:looped,langfix:langfix,gpu_index:gpu_index,sessions:cache_sessions,ram_mib:cache_ram,prefill_batch:prefill_batch)
       @slot = Mutex.new
       @created = Time.now.to_i
+      @task = 0
+    end
+
+    def describe
+      shards = Dir[@model.path.sub(/-\d{5}-of-(\d{5})\.gguf\z/, '-*-of-\\1.gguf')]
+      shards = [@model.path] if shards.empty?
+      gib = shards.sum { |f| File.size(f) } / 1024.0**3
+      kv = ENV.fetch('CITRON_KV', 'q8')
+      bans = @sampling_options[:banned]&.size.to_i
+      Log.info('srv', 'load_model', format('model %s, %d file(s), %.2f GiB', File.basename(@model.path), shards.size, gib))
+      Log.info('srv', 'load_model', "initializing, n_slots = 1, n_ctx_slot = #{@capacity}, kv_cache = '#{kv}', alias = '#{@name}'")
+      Log.info('srv', 'load_model', "draft model '#{File.basename(@draft)}' (DFlash2)") if @draft
+      Log.info('srv', 'init', "reasoning effort = #{@reasoning}#{bans.positive? ? ", banned tokens = #{bans}" : ''}")
+      Log.info('srv', 'init', 'GPU weights load on the first request (a few seconds)')
+      Log.info('srv', 'server_run_i', 'model loaded')
     end
 
     def close
@@ -111,6 +131,7 @@ module Citron
 
     def http(host, port, ui)
       server = WEBrick::HTTPServer.new(BindAddress: host, Port: port, DocumentRoot: ui, AccessLog: [],
+        Logger: WEBrick::Log.new($stderr, WEBrick::BasicLog::WARN),
         DirectoryIndex: ['index.html'], MimeTypes: WEBrick::HTTPUtils::DefaultMimeTypes.merge(
           'webmanifest'=>'application/manifest+json', 'mjs'=>'application/javascript', 'wasm'=>'application/wasm'))
       %w[/v1 /props /slots /health /tools].each do |prefix|
@@ -147,7 +168,7 @@ module Citron
     rescue ArgumentError => e
       error(res, 400, e.message)
     rescue StandardError => e
-      warn "citron: #{e.full_message}"
+      Log.error('srv', 'handle', e.full_message(highlight: false))
       error(res, 500, 'Inference failed')
     end
 
@@ -244,11 +265,19 @@ module Citron
       timings = Timings.new
       generate = proc do |&emit|
         @slot.synchronize do
-          reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
+          task = (@task += 1) - 1
+          Log.slot('launch_slot_', task, "processing task, n_tokens = #{ids.size}, effort = #{chat ? effort : 'n/a'}")
+          begin
+            reason, usage = run_completion(timings, ids, limit, seed, sampling, stops, conversation, chat && effort != 'off', reuse, cache_key, &emit)
+          rescue Errno::EPIPE, Errno::ECONNRESET, IOError
+            Log.slot('release', task, 'stop processing: client disconnected', level: :warn)
+            Log.info('srv', 'update_slots', 'all slots are idle')
+            raise
+          end
           stats = timings.to_h
-          warn format("citron %s: prefill %d tokens (%.2f tok/s), %d cached; decode %d tokens (%.2f tok/s)",
-                      base[:id], stats[:prompt_n], stats[:prompt_per_second], stats[:cache_n],
-                      stats[:predicted_n], stats[:predicted_per_second])
+          Log.timings(task, stats)
+          Log.slot('release', task, "stop processing: n_tokens = #{ids.size + stats[:predicted_n]}, finish = #{reason}")
+          Log.info('srv', 'update_slots', 'all slots are idle')
           [reason, usage, stats]
         end
       end
@@ -279,7 +308,7 @@ module Citron
       rescue Errno::EPIPE, Errno::ECONNRESET, IOError
         # Closing the browser stream unwinds the active GPU request.
       rescue StandardError => e
-        warn "citron: #{e.full_message}"
+        Log.error('srv', 'stream', e.full_message(highlight: false))
         send_event.call(error: {type: 'server_error', message: 'Inference failed'})
         socket.write("data: [DONE]\n\n")
       end

@@ -1,5 +1,7 @@
 require_relative 'generation'
 
+require_relative 'log'
+
 module Citron
   # One resident sequence. The token history describes the KV actually written on
   # device, including any accepted draft tokens. Checkpoints only belong to this history.
@@ -102,7 +104,10 @@ module Citron
       key = [batch,candidates,sampling.presence_penalty,sampling.repetition_penalty]
       return if key == @configuration
       park(@session_limit) if @target
+      first = @target.nil?
       release_graph
+      started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Log.info('srv', 'load_model', first ? "loading weights onto the GPU (prefill batch #{batch}) ..." : "rebuilding GPU graphs (top-k #{candidates}) ...")
       @lifetime = Compute::Lifetime.new
       draft = DraftGraph.new(@draft,8,target:@model) if @draft
       Qwen4Verifier.open(@model,@capacity,gpu_index:@gpu_index,langfix:@langfix,candidates:candidates,sampling:sampling,
@@ -112,6 +117,7 @@ module Citron
         draft&.run(buffers:target.draft_buffers,lifetime:@lifetime) { |handle| @drafter = handle }
       end
       @configuration = key
+      Log.info('srv', 'load_model', format('GPU ready in %.1f s', Process.clock_gettime(Process::CLOCK_MONOTONIC) - started))
     end
 
     def reusable(tokens, checkpoints, ids, boundary)
