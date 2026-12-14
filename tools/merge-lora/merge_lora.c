@@ -17,7 +17,7 @@
 //   noise = |Q(W+D)-Q(W)-D| / |D|       (requantization error relative to D)
 // where Q(W) is the base as stored and D = scale * B·A.
 //
-// usage: merge-lora BASE.gguf ADAPTER.gguf OUT.gguf [--scale S] [--merged-type TYPE] [--dry-run]
+// usage: merge-lora BASE.gguf ADAPTER.gguf OUT.gguf [--scale S] [--merged-type TYPE] [--only SUBSTRING] [--changed-only] [--dry-run]
 #define _FILE_OFFSET_BITS 64
 #include "ggml.h"
 #include "gguf.h"
@@ -65,10 +65,14 @@ int main(int argc, char **argv) {
     const char *base_path = NULL, *adapter_path = NULL, *out_path = NULL;
     float user_scale = 1.0f;
     int dry_run = 0;
+    const char *only = NULL;
+    int changed_only = 0;
     enum ggml_type merged_type = GGML_TYPE_COUNT;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--scale") && i + 1 < argc) user_scale = strtof(argv[++i], NULL);
         else if (!strcmp(argv[i], "--dry-run")) dry_run = 1;
+        else if (!strcmp(argv[i], "--only") && i + 1 < argc) only = argv[++i];
+        else if (!strcmp(argv[i], "--changed-only")) changed_only = 1;
         else if (!strcmp(argv[i], "--merged-type") && i + 1 < argc) {
             const char *want = argv[++i];
             for (int t = 0; t < GGML_TYPE_COUNT; ++t) {
@@ -83,7 +87,7 @@ int main(int argc, char **argv) {
         else die("unexpected argument", argv[i]);
     }
     if (!base_path || !adapter_path || (!out_path && !dry_run))
-        die("usage: merge-lora BASE.gguf ADAPTER.gguf OUT.gguf [--scale S] [--merged-type TYPE] [--dry-run]", NULL);
+        die("usage: merge-lora BASE.gguf ADAPTER.gguf OUT.gguf [--scale S] [--merged-type TYPE] [--only SUBSTRING] [--changed-only] [--dry-run]", NULL);
 
     struct ggml_context *base_meta = NULL, *adapter_ctx = NULL;
     struct gguf_context *base = gguf_init_from_file(base_path,
@@ -99,8 +103,6 @@ int main(int argc, char **argv) {
     struct gguf_context *out = gguf_init_empty();
     gguf_set_kv(out, base);
     int64_t n_tensors = gguf_get_n_tensors(base);
-    for (int64_t i = 0; i < n_tensors; ++i)
-        gguf_add_tensor(out, ggml_get_tensor(base_meta, gguf_get_tensor_name(base, i)));
 
     // Decide which tensors change, and in which type they are written.
     enum ggml_type *target = malloc(n_tensors * sizeof *target);
@@ -109,6 +111,7 @@ int main(int argc, char **argv) {
         const char *name = gguf_get_tensor_name(base, i);
         struct ggml_tensor *t = ggml_get_tensor(base_meta, name);
         target[i] = GGML_TYPE_COUNT;  // unchanged
+        if (only && !strstr(name, only)) continue;  // --only: leave other tensors byte for byte
         char key[GGML_MAX_NAME + 16];
         snprintf(key, sizeof key, "%s.lora_a", name);
         struct ggml_tensor *a = ggml_get_tensor(adapter_ctx, key);
@@ -129,9 +132,17 @@ int main(int argc, char **argv) {
             t->ne[0] % ggml_blck_size(merged_type) == 0)
             type = merged_type;
         target[i] = type;
-        if (type != t->type) {
-            size_change += (int64_t)ggml_row_size(type, t->ne[0]) * t->ne[1] - (int64_t)ggml_nbytes(t);
-            gguf_set_tensor_type(out, name, type);
+    }
+    // --changed-only writes an overlay: just the tensors the adapter changes (for citron --heretic).
+    for (int64_t i = 0; i < n_tensors; ++i) {
+        const char *name = gguf_get_tensor_name(base, i);
+        struct ggml_tensor *t = ggml_get_tensor(base_meta, name);
+        int changed = target[i] != GGML_TYPE_COUNT && target[i] != GGML_TYPE_F32;
+        if (changed_only && !changed) continue;
+        gguf_add_tensor(out, t);
+        if (changed && target[i] != t->type) {
+            size_change += (int64_t)ggml_row_size(target[i], t->ne[0]) * t->ne[1] - (int64_t)ggml_nbytes(t);
+            gguf_set_tensor_type(out, name, target[i]);
         }
     }
 
@@ -159,6 +170,11 @@ int main(int argc, char **argv) {
     for (int64_t i = 0; i < n_tensors; ++i) {
         const char *name = gguf_get_tensor_name(base, i);
         struct ggml_tensor *t = ggml_get_tensor(base_meta, name);
+        int64_t out_index = gguf_find_tensor(out, name);
+        if (out_index < 0) {  // not in an overlay: still count unchanged pairs
+            if (target[i] == GGML_TYPE_F32) ++merged;
+            continue;
+        }
         size_t bytes = gguf_get_tensor_size(base, i);
         void *data = malloc(bytes);
         if (!data) die("out of memory", NULL);
@@ -228,7 +244,7 @@ int main(int argc, char **argv) {
             ++merged;
         }
         free(A); free(B);
-        if (!dry_run) write_at(dst, out_data + gguf_get_tensor_offset(out, i), data, bytes);
+        if (!dry_run) write_at(dst, out_data + gguf_get_tensor_offset(out, out_index), data, bytes);
         free(data);
     }
     fclose(in);

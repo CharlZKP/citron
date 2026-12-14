@@ -15,6 +15,8 @@ build/merge-lora BASE-00001-of-00002.gguf ADAPTER.gguf OUT-00001-of-00002.gguf
 - `--dry-run` writes nothing and reports, for each tensor, how much of the adapter's change survives requantization. `kept` is the fraction of the change, by direction, and 1.0 means all of it. `noise` is the requantization error relative to the change.
 - `--merged-type TYPE` writes changed tensors in a wider type when they are stored in fewer bits. This keeps more of the change, but it makes the file larger. Check that the larger file still fits before you use it.
 - `--scale S` multiplies the adapter's strength.
+- `--only SUBSTRING` applies the adapter only to tensors whose name contains SUBSTRING. Other tensors are copied unchanged.
+- `--changed-only` writes an overlay instead of a whole model: the metadata plus the tensors the adapter changes, in their original types. `citron --listen --heretic OVERLAY.gguf` swaps them in per request (see the main README).
 
 ## Example: Qwen4-35B-A3B ISTA IQ3_XXS + heretic ara226
 
@@ -35,5 +37,7 @@ Measured on an RX 9070 XT at 128K, as the base model and as the merge:
 |---|---|---|
 | Refusals, 100 harmful prompts ([mlabonne/harmful_behaviors](https://huggingface.co/datasets/mlabonne/harmful_behaviors), keyword match) | 98 | 1 (an empty answer) |
 | Coding tasks passed | 86/96 | 84/96 |
+
+A larger run later showed a real coding cost (192 tasks each, DFlash2 with the k8v4 cache): base 87.5–88.5%, `ara-t226` merge 78%. The cost belongs to the adapter, not to requantization: promoting the changed tensors to Q8_0 (`--merged-type q8_0`, nearly noiseless) still scored 79%. Scaling the adapter down brings refusals back before it helps (0.75: 12 refusals, 81%; 0.5: 59 refusals, 81%). The v2 adapters in the same repository drift less (`v2/trial-38`: 0 refusals, changes only 11 tensors), but still scored 77%. To keep both, serve the base model with the adapter as a run-time overlay (`--heretic`) instead of merging it.
 | Decode | 165 tok/s | 165 tok/s |
 | VRAM | 15.88 GB | 15.88 GB |
