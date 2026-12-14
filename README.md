@@ -42,6 +42,20 @@ For this model, Citron's automatic prompt batch is 4,096 once the context reache
 | 80K, `--prefill-batch 512`, DFlash2 Q8, 70,084-token prompt | 15.9 GB | 3,702 tok/s | 287 tok/s |
 | 80K with DFlash2, short prompts | 15.9 GB | — | 373 code / 174 Portuguese prose |
 
+#### Faster long prompts: IQ experts on matrix cores from batch 1024
+
+Routed IQ2/IQ3 experts use the cooperative-matrix (WMMA) kernel only when the prompt batch is at least 4,096, a threshold tuned on RDNA3. On RDNA4 it pays off from 1,024. `CITRON_WIDE_WMMA_BATCH` sets the threshold (default 4096). With `CITRON_WIDE_WMMA_BATCH=1024 --prefill-batch 2048`, 128K still fits and uses less VRAM than batch 512:
+
+| RX 9070 XT, IQ3_XXS | batch 512 | batch 2048, WMMA experts |
+|---|---:|---:|
+| Prefill, 23K-token prompt (CLI) | 3,795 tok/s | 4,320 tok/s |
+| Prefill, 105K-token prompt (server, 128K context) | 3,640 tok/s | 4,120 tok/s |
+| Device arenas | 14.93 GiB | 14.80 GiB |
+| KL to llama.cpp, 84 teacher-forced tokens after a 23.7K prompt | 0.0164 | 0.0230 |
+| Top-1 agreement with llama.cpp | 92.9% | 96.4% |
+
+The WMMA kernel feeds FP16 activations where the integer path, like llama.cpp, uses Q8. Different Citron settings differ from each other by 0.012–0.019, so the KL gap is within that spread. DFlash2 with `--kv-cache k8v4` also fits 128K at batch 2048 (15.75 GB VRAM, 451 MB GTT, 182 tok/s on prose after a 105K prompt).
+
 #### DFlash2 at 128K: `--kv-cache q4`
 
 The Qwen4 attention cache is Q8 by default (1.36 GB at 128K). `--kv-cache q4` stores K and V as 4-bit codes, using the same 32-channel FP16 scales, and `k8v4` keeps K in Q8. Q4 takes 720 MB, and that leaves room for DFlash2 at 128K on a 16 GB card:

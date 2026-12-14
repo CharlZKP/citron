@@ -15,6 +15,7 @@ module Citron
     end.freeze
     WMMA_EXPERT_FORMATS = %w[Q8_0 Q4_K Q5_K Q6_K IQ4_XS].map { |type| TILES.fetch(type).first }.freeze
     WIDE_WMMA_EXPERT_FORMATS = (WMMA_EXPERT_FORMATS + %w[IQ2_XXS IQ2_XS IQ2_S IQ3_XXS IQ3_S].map { |type| TILES.fetch(type).first }).freeze
+    WIDE_WMMA_BATCH = Integer(ENV.fetch('CITRON_WIDE_WMMA_BATCH', '4096'))
     BACKBONE_MATRIX_FORMATS = %w[Q4_K Q5_K Q6_K IQ4_XS].map { |type| TILES.fetch(type).first }.freeze
     attr_reader :ple_input, :rope_input
     # Each token's rope input: its (t, h, w) M-RoPE positions, then those of
@@ -56,7 +57,10 @@ module Citron
       @mixer_low = {}
       @recurrent_pack = {}
       @recurrent_gated = {}
-      @matrix_expert_formats = batch >= 4096 ? WIDE_WMMA_EXPERT_FORMATS : WMMA_EXPERT_FORMATS
+      # Routed IQ2/IQ3 experts switch to matrix cores at this prompt batch.
+      # 4096 was tuned on RDNA3; on an RX 9070 XT 1024 already wins (2048:
+      # 4,320 vs 3,870 tok/s on a 23K prompt). CITRON_WIDE_WMMA_BATCH overrides.
+      @matrix_expert_formats = batch >= WIDE_WMMA_BATCH ? WIDE_WMMA_EXPERT_FORMATS : WMMA_EXPERT_FORMATS
       @use_langfix = langfix
       @split_ffn = split_ffn
       @candidates = candidates
