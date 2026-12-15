@@ -160,6 +160,7 @@ fail:
 static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu,
                            VkPhysicalDeviceProperties *props, char *error) {
     VkResult rc;
+    VkPhysicalDevice fallback = VK_NULL_HANDLE;
     do {
         uint32_t count = 0;
         rc = vkEnumeratePhysicalDevices(instance, &count, NULL);
@@ -177,20 +178,28 @@ static VkResult select_gpu(VkInstance instance, int index, VkPhysicalDevice *gpu
                     free(devices);
                     return VK_SUCCESS;
                 }
-                if (index >= 0) {
-                    snprintf(error, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128,
-                             "Vulkan GPU %d is %s. Citron requires a Radeon RX 7900 XTX.", index, props->deviceName);
+                if (props->vendorID == 0x1002 && strstr(props->deviceName, "Radeon RX")) {
+                    if (fallback == VK_NULL_HANDLE) fallback = devices[i];
                 }
+            }
+            if (index >= 0 && index < count) {
+                vkGetPhysicalDeviceProperties(devices[index], props);
+                if (props->vendorID == 0x1002) { *gpu = devices[index]; free(devices); return VK_SUCCESS; }
             }
         }
         free(devices);
     } while (rc == VK_INCOMPLETE);
     if (rc != VK_SUCCESS) return rc;
+    if (fallback != VK_NULL_HANDLE) {
+        vkGetPhysicalDeviceProperties(fallback, props);
+        *gpu = fallback;
+        return VK_SUCCESS;
+    }
     if (!error[0]) {
         if (index >= 0)
             snprintf(error, VK_MAX_PHYSICAL_DEVICE_NAME_SIZE + 128, "Vulkan GPU index %d was not found", index);
         else
-            strcpy(error, "No Radeon RX 7900 XTX is visible to Vulkan");
+            strcpy(error, "No AMD Radeon RX GPU is visible to Vulkan");
     }
     return VK_ERROR_INITIALIZATION_FAILED;
 }
