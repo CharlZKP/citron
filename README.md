@@ -1,3 +1,18 @@
+> **Fork notice — [tokenine](https://github.com/tokenine)/citron.** This fork of [kazuho/citron](https://github.com/kazuho/citron) adds support for other discrete Radeon RX GPUs (RDNA4). The patch lives on the [`rdna4-gfx1200`](https://github.com/tokenine/citron/tree/rdna4-gfx1200) branch (`src/compute.c`, +13/−4) and is proposed upstream as [kazuho/citron#9](https://github.com/kazuho/citron/pull/9).
+>
+> **Verified on an AMD Radeon RX 9060 XT 16GB (Navi 44 · RDNA4 · gfx1200), RADV Vulkan 1.4:**
+>
+> | config | decode | prefill (20K prompt) | Thai output |
+> | --- | ---: | ---: | --- |
+> | GSQ-RCO-TH Q2_K_XL @131K ctx | 96–100 t/s | 1,753 t/s | hanzi drift 0 |
+> | + `--draft` (DFlash2 Q8_0) + `--langfix` | 111–112 t/s (173 peak) | 1,907 t/s | hanzi drift 0 |
+>
+> Full model resident in VRAM (14.5/16 GB); peak power 162 W against a 170 W cap.
+>
+> **Build note:** put `glslc` from the [Vulkan SDK](https://vulkan.lunarg.com/) (tested with 1.4.313.0) in `PATH` before `rake`. Distro `glslangValidator` is unusable on recent Ubuntu releases: 26.04's 16.2 hangs at 100% CPU on the feature-test shaders, and noble's 15.1.0 uses the new CLI that rejects both `--target-env` and `-fshader-stage`.
+>
+> The upstream README follows below.
+
 **MacOS port is available in the [macOS](https://github.com/kazuho/citron/tree/macOS#readme) branch.**
 
 # Citron
