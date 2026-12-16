@@ -94,7 +94,13 @@ void main() {
             // broadcasts its 16 scale values from the lanes owning each row.
             [[unroll]] for(uint i=0;i<WMMA_AB_LEN;i++) {
                 float scale=subgroupBroadcast(vs[group],i);
-                if(WMMA_GFX12!=0u) scale=lane<16 ? scale : subgroupBroadcast(vs[group],i+8);
+                if(WMMA_GFX12!=0u) {
+                    // Lanes 16-31 take rows 8-15. Every lane runs both
+                    // broadcasts and selects afterwards: a broadcast inside the
+                    // divergent branch would read lanes that are inactive there.
+                    float high=subgroupBroadcast(vs[group],i+8);
+                    scale=lane<16 ? scale : high;
+                }
                 a[i]=float16_t(prob[min(col,7)][WMMA_AB_K(i,lane)]*(scale*up));
             }
             [[unroll]] for(uint j=0;j<2;j++) {
