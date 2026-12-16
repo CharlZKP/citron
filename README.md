@@ -1,3 +1,19 @@
+> **Fork notice — [tokenine](https://github.com/tokenine)/citron.** This fork of [kazuho/citron](https://github.com/kazuho/citron) tracks the RDNA4 path: upstream stays RDNA3-only ([kazuho/citron#5](https://github.com/kazuho/citron/issues/5) — RDNA4 lays cooperative-matrix fragments out differently, and RDNA3-layout kernels silently corrupt long prompts), so `main` here follows [gdexkarma/citron `community`](https://github.com/gdexkarma/citron/tree/community) (`1117a9d`), which selects the cooperative-matrix lane layout per GPU. GPU selection accepts RDNA3 **and RDNA4** Radeons out of the box — the `select_gpu` patch from [kazuho/citron#9](https://github.com/kazuho/citron/pull/9) is no longer needed.
+>
+> **Verified on an AMD Radeon RX 9060 XT 16GB (Navi 44 · RDNA4 · gfx1200), RADV Vulkan 1.4.** `build/coopmat-layout/probe` reports `layout: gfx12 (RDNA4)` — all four fragment types match:
+>
+> | config (GSQ-RCO-TH Q2_K_XL @131K ctx, full model in VRAM, peak 162 W) | decode | prefill (20K prompt) | Thai output |
+> | --- | ---: | ---: | --- |
+> | + `--draft` (DFlash2 Q8_0) + `--langfix` | 114.6–119.0 t/s | 1,899 t/s | 120.4 t/s, hanzi drift 0 |
+>
+> Correctness at depth: needle retrieval over a **90,749-token prompt** (targets at 50% and 94% depth) returns both codes exactly — prefill 1,175 t/s at 90K.
+>
+> **Vision works**: start with `--mmproj <mmproj GGUF>` (e.g. [unsloth's `mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), projector encoded on the CPU) — a 96×96 image answered correctly in 2.5 s.
+>
+> **Build note:** put `glslc` from the [Vulkan SDK](https://vulkan.lunarg.com/) (tested with 1.4.313.0) in `PATH` before `rake`. Distro `glslangValidator` is unusable on recent Ubuntu releases: 26.04's 16.2 hangs at 100% CPU on the feature-test shaders, and noble's 15.1.0 uses the new CLI that rejects both `--target-env` and `-fshader-stage`.
+>
+> The upstream README follows below.
+
 **MacOS port is available in the [macOS](https://github.com/kazuho/citron/tree/macOS#readme) branch.**
 
 # Citron
