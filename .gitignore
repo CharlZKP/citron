@@ -1,1 +1,4 @@
 /build/
+/MACHINE_NOTES.local.md
+/.claude/
+*.local.md

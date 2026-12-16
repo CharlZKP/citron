@@ -25,6 +25,10 @@ target_include_directories(citron_native PRIVATE "${root}/src" "${llama_src}/ggm
 target_link_libraries(citron_native PRIVATE mtmd llama ggml Vulkan::Vulkan OpenMP::OpenMP_C)
 set_target_properties(citron_native PROPERTIES PREFIX "" SUFFIX ".${RUBY_DLEXT}"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}")
+if(WIN32) # WINPORT: Windows extensions must link the Ruby import library
+    target_link_libraries(citron_native PRIVATE "${RUBY_LIBRARY}")
+    target_link_options(citron_native PRIVATE -static-libgcc -static-libstdc++)
+endif()
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_options(citron_native PRIVATE "LINKER:--exclude-libs,ALL")
 endif()

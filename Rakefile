@@ -19,13 +19,16 @@ task native: :submodule do
   sh 'cmake', '-S', 'ext/citron', '-B', NATIVE_BUILD, '-DCMAKE_BUILD_TYPE=Release',
      "-DRUBY_HEADER_HINT=#{RbConfig::CONFIG.fetch('rubyhdrdir')}",
      "-DRUBY_ARCH_HEADER_HINT=#{RbConfig::CONFIG.fetch('rubyarchhdrdir')}",
-     "-DRUBY_DLEXT=#{RbConfig::CONFIG.fetch('DLEXT')}", *options
+     "-DRUBY_DLEXT=#{RbConfig::CONFIG.fetch('DLEXT')}", *options,
+     # WINPORT: import library for the running Ruby (ignored elsewhere)
+     "-DRUBY_LIBRARY=#{File.join(RbConfig::CONFIG.fetch('libdir'), RbConfig::CONFIG.fetch('LIBRUBY'))}",
+     *(Gem.win_platform? ? ['-G', 'Ninja'] : [])
   sh 'cmake', '--build', NATIVE_BUILD, '--parallel', JOBS, '--target', 'citron_native'
 end
 
 desc 'Compile Vulkan shaders and quantization tables'
 task shaders: :submodule do
-  sh 'make', '-f', 'ext/citron/shaders.mk', '-j', JOBS, 'all'
+  sh 'make', '-f', 'ext/citron/shaders.mk', '-j', JOBS, 'all', *(Gem.win_platform? ? ['CC=gcc'] : []) # WINPORT
 end
 
 desc 'Prepare the bundled llama.cpp chat UI for citron --listen'
