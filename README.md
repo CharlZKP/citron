@@ -141,6 +141,8 @@ git submodule update --init
 rake
 ```
 
+**Windows:** see [docs/WINDOWS.md](docs/WINDOWS.md). It covers a native build with RubyInstaller and AMD's Vulkan driver.
+
 Download the GSQ-RCO model files from [ISTA-DASLab](https://huggingface.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF) and save with the names below:
 
 | Download | Save as |
@@ -150,7 +152,7 @@ Download the GSQ-RCO model files from [ISTA-DASLab](https://huggingface.co/ISTA-
 
 Citron also supports [Unsloth's UD-IQ4_XS or UD-Q4_K_M files](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF).
 
-Set `model` to the path of the first shard. Citron finds the second shard in the same directory.
+Set `model` to the path of the first shard. Citron finds the second shard in the same directory. A merged single-file GGUF that contains `per_layer_token_embd.weight` also works.
 
 ```sh
 model=/path/to/Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf
