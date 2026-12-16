@@ -10,6 +10,14 @@
 >
 > **Vision works**: start with `--mmproj <mmproj GGUF>` (e.g. [unsloth's `mmproj-BF16.gguf`](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), projector encoded on the CPU) — a 96×96 image answered correctly in 2.5 s.
 >
+> **AMD Radeon AI PRO R9700 32GB (Navi 48 · RDNA4 · gfx1201) — also verified.** Same probe verdict (`layout: gfx12 (RDNA4)`, all four fragments match). Production config: centillex GSQ-RCO-**TH** IQ3_S @ 262,144 ctx, `--prefill-batch 2048`, `--draft` (DFlash2 Q8_0) + `--langfix` + `--mmproj`; KV lives in host RAM (`--cache-ram`, default 8 GiB) so VRAM stays flat at ~17.8 GB regardless of context depth — needle retrieval over a **214,949-token prompt** passes (both codes exact). Note: pass `--gpu <index>` explicitly when an RDNA3 iGPU is present (Vulkan device 0 may be the iGPU).
+>
+> | card | config | decode | prefill (20K prompt) | VRAM |
+> | --- | --- | ---: | ---: | ---: |
+> | RX 9060 XT 16GB | Q2_K_XL TH + draft + langfix @131K | 114.6–119.0 t/s | 1,899 t/s | 14.5/16 GB |
+> | R9700 32GB | TH IQ3_S + draft + langfix @262K | 208.6–210.1 t/s | 3,625 t/s | 17.8/32 GB |
+> | R9700 32GB | unsloth UD-IQ4_XS (4.25 bpw) @262K | 179–181 t/s | 3,692 t/s | 22.4/32 GB |
+>
 > **Build note:** put `glslc` from the [Vulkan SDK](https://vulkan.lunarg.com/) (tested with 1.4.313.0) in `PATH` before `rake`. Distro `glslangValidator` is unusable on recent Ubuntu releases: 26.04's 16.2 hangs at 100% CPU on the feature-test shaders, and noble's 15.1.0 uses the new CLI that rejects both `--target-env` and `-fshader-stage`.
 >
 > The upstream README follows below.
