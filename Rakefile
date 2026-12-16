@@ -20,9 +20,8 @@ task native: :submodule do
      "-DRUBY_HEADER_HINT=#{RbConfig::CONFIG.fetch('rubyhdrdir')}",
      "-DRUBY_ARCH_HEADER_HINT=#{RbConfig::CONFIG.fetch('rubyarchhdrdir')}",
      "-DRUBY_DLEXT=#{RbConfig::CONFIG.fetch('DLEXT')}", *options,
-     # WINPORT: import library for the running Ruby (ignored elsewhere)
-     "-DRUBY_LIBRARY=#{File.join(RbConfig::CONFIG.fetch('libdir'), RbConfig::CONFIG.fetch('LIBRUBY'))}",
-     *(Gem.win_platform? ? ['-G', 'Ninja'] : [])
+     # WINPORT: Windows extensions link the Ruby import library; Ninja avoids MSYS make quirks.
+     *(Gem.win_platform? ? ['-G', 'Ninja', "-DRUBY_LIBRARY=#{File.join(RbConfig::CONFIG.fetch('libdir'), RbConfig::CONFIG.fetch('LIBRUBY'))}"] : [])
   sh 'cmake', '--build', NATIVE_BUILD, '--parallel', JOBS, '--target', 'citron_native'
 end
 
