@@ -1,8 +1,13 @@
 #include <stdint.h>
 #include <omp.h>
 #include <string.h>
+#ifdef _WIN32 // WINPORT: map with Win32 file mappings
+#include <windows.h>
+#include <io.h>
+#else
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
 #include "weights.h"
 
 // Store 32 blocks of 32 weights as sixteen planes of packed FP16 pairs.
@@ -19,11 +24,48 @@ void citron_bf16_planes(const ggml_bf16_t *src, ggml_fp16_t *dest, size_t count)
 }
 
 // File-backed embedding rows share the OS page cache with the model loader.
+#ifdef _WIN32 // WINPORT
+void *citron_map_weights(int fd, size_t bytes) {
+    HANDLE file = (HANDLE)_get_osfhandle(fd);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    HANDLE mapping = CreateFileMappingW(file, NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!mapping) return NULL;
+    void *base = MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, bytes);
+    CloseHandle(mapping); // the view keeps the mapping alive
+    return base;
+}
+void citron_unmap_weights(void *base, size_t bytes) {
+    (void)bytes;
+    MEMORY_BASIC_INFORMATION info;
+    if (VirtualQuery(base, &info, sizeof(info)) && info.Type == MEM_PRIVATE) VirtualFree(base, 0, MEM_RELEASE);
+    else UnmapViewOfFile(base);
+}
+
+// WINPORT: copy a tensor's rows into private memory. Random row reads from a
+// mapped file page-fault into the disk once the page cache cannot hold the
+// model (decode then waits on seeks); private pages stay resident.
+void *citron_load_rows(int fd, uint64_t offset, size_t bytes) {
+    HANDLE file = (HANDLE)_get_osfhandle(fd);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    uint8_t *base = VirtualAlloc(NULL, bytes, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!base) return NULL;
+    for (size_t done = 0; done < bytes;) {
+        DWORD chunk = (DWORD)(bytes - done < (64u << 20) ? bytes - done : (64u << 20)), got = 0;
+        OVERLAPPED at = {0};
+        at.Offset = (DWORD)(offset + done);
+        at.OffsetHigh = (DWORD)((offset + done) >> 32);
+        if (!ReadFile(file, base + done, chunk, &got, &at) || !got) { VirtualFree(base, 0, MEM_RELEASE); return NULL; }
+        done += got;
+    }
+    return base;
+}
+#else
 void *citron_map_weights(int fd, size_t bytes) {
     void *base = mmap(NULL, bytes, PROT_READ, MAP_PRIVATE, fd, 0);
     return base == MAP_FAILED ? NULL : base;
 }
 void citron_unmap_weights(void *base, size_t bytes) { munmap(base, bytes); }
+#endif
 
 int citron_gather_rows(const uint8_t *table, int type, int cols, uint32_t rows,
                    const uint32_t *ids, int count, int copies, float *out, int prefetch) {
@@ -33,12 +75,22 @@ int citron_gather_rows(const uint8_t *table, int type, int cols, uint32_t rows,
     for (int i = 0; i < count; ++i) if (ids[i] >= rows) return -1;
     if (prefetch && count > 1) {
         // Let independent file reads overlap before consuming a speculative block.
+#ifdef _WIN32 // WINPORT: PrefetchVirtualMemory replaces madvise(MADV_WILLNEED)
+        WIN32_MEMORY_RANGE_ENTRY ranges[64];
+        int n = 0;
+        for (int i = 0; i < count; ++i) {
+            ranges[n].VirtualAddress = (void *)(table + ids[i] * stride);
+            ranges[n].NumberOfBytes = stride;
+            if (++n == 64 || i == count - 1) { PrefetchVirtualMemory(GetCurrentProcess(), n, ranges, 0); n = 0; }
+        }
+#else
         size_t page_size = (size_t)getpagesize();
         for (int i = 0; i < count; ++i) {
             uintptr_t row = (uintptr_t)(table + ids[i] * stride);
             uintptr_t page = row - row % page_size;
             madvise((void *)page, row - page + stride, MADV_WILLNEED);
         }
+#endif
     }
     int threads = omp_get_max_threads();
     if (threads > 8) threads = 8;

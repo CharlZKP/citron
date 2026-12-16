@@ -39,7 +39,7 @@ module Citron
       weights_per_chunk = tile_words ? 4 * 1024**2 : 524288
       chunk = [1, weights_per_chunk / cols].max
       chunk = [4, chunk / 4 * 4].max if tile_words
-      if expand && tile_words != :half_planes
+      if expand && tile_words != :half_planes && tensor.type != 'F32'
         convert = decoder(tensor)
         floats = "\0" * (chunk * cols * 4)
       end
@@ -52,6 +52,8 @@ module Citron
         elsif tile_words == :compact
           status = compact_tiles(GGUF::TYPES.index(tensor.type), data, dest + start*stride, cols, count)
           raise "invalid compact tile for #{tensor.name}" unless status.zero?
+        elsif expand && tensor.type == 'F32'
+          ggml_fp32_to_fp16_row(data, dest + start * cols * 2, count * cols)
         elsif expand
           convert.call(data, floats, count * cols)
           ggml_fp32_to_fp16_row(floats, dest + start * cols * 2, count * cols)
@@ -72,8 +74,22 @@ module Citron
         @type = GGUF::TYPES.index(tensor.type)
         @size = File.size(path)
         raise EOFError if tensor.offset + Weights.row_size(tensor)*@rows > @size
-        @mapping = File.open(path,'rb') { |io| Weights.map_weights(io.fileno,@size) }
-        @data = @mapping + tensor.offset
+        bytes = Weights.row_size(tensor)*@rows
+        if MappedRows.resident?(bytes)
+          # WINPORT: keep randomly gathered rows in private memory (see citron_load_rows).
+          @mapping = File.open(path,'rb') { |io| Weights.load_rows(io.fileno,tensor.offset,bytes) }
+          @data = @mapping
+        else
+          @mapping = File.open(path,'rb') { |io| Weights.map_weights(io.fileno,@size) }
+          @data = @mapping + tensor.offset
+        end
+      end
+
+      # CITRON_RESIDENT_ROWS=0/1 forces the choice; Windows defaults to resident.
+      def self.resident?(bytes)
+        return false unless Weights.respond_to?(:load_rows)
+        flag = ENV['CITRON_RESIDENT_ROWS']
+        flag ? flag != '0' : true
       end
 
       def gather(ids,copies=1,&output)

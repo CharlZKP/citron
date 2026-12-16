@@ -69,6 +69,15 @@ static VALUE map(VALUE self, VALUE fd, VALUE size) {
     return citron_buffer(p, bytes, Qnil, 1);
 }
 
+#ifdef _WIN32 // WINPORT
+static VALUE load_rows(VALUE self, VALUE fd, VALUE offset, VALUE size) {
+    size_t bytes = NUM2SIZET(size);
+    void *p = citron_load_rows(NUM2INT(fd), NUM2ULL(offset), bytes);
+    if (!p) rb_sys_fail("load_rows");
+    return citron_buffer(p, bytes, Qnil, 1);
+}
+#endif
+
 static VALUE unmap(VALUE self, VALUE mapping) {
     citron_buffer_close(mapping);
     return Qnil;
@@ -109,6 +118,9 @@ void citron_init_weights(VALUE citron) {
     rb_define_singleton_method(mod, "compact_tiles", compact, 5);
     rb_define_singleton_method(mod, "map_weights", map, 2);
     rb_define_singleton_method(mod, "unmap_weights", unmap, 1);
+#ifdef _WIN32
+    rb_define_singleton_method(mod, "load_rows", load_rows, 3); // WINPORT
+#endif
     rb_define_singleton_method(mod, "gather_rows", gather, 9);
     rb_define_singleton_method(mod, "ple_rows", ple_rows, 10);
 }
