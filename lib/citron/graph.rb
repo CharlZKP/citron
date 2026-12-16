@@ -332,7 +332,7 @@ module Citron
       @weights[key] ||= begin
         t = @model.tensors.fetch(key)
         tile = tile_formats[t.type]
-        expand = !%w[F32 F16].include?(t.type) && !tile
+        expand = (!%w[F32 F16].include?(t.type) || (t.type == 'F32' && t.dims.size > 1 && @f32_projections&.key?(key))) && !tile
         if tile
           cols, rows = t.dims
           raise "unaligned tile matrix #{name}" unless cols % 256 == 0 && rows % 4 == 0
@@ -369,6 +369,8 @@ module Citron
     end
 
     def matrix(name, x)
+      # Projections read F16 rows; an F32 matrix must be converted when loaded.
+      (@f32_projections ||= {})[@layer ? "blk.#{@layer}.#{name}.weight" : "#{name}.weight"] = true
       fused_projection(x, weight(name + '.weight'))
     end
 

@@ -151,8 +151,8 @@ module Citron
     end
 
     def weight_row_bytes(t, expand)
-      raise "unsupported compact weight format #{t.type} in #{t.name}" if expand && t.type != 'BF16'
-      Weights.row_size(t)
+      raise "unsupported compact weight format #{t.type} in #{t.name}" if expand && !%w[BF16 F32].include?(t.type)
+      expand && t.type == 'F32' ? t.dims.first * 2 : Weights.row_size(t)
     end
 
     def meta(key) = @model.metadata.fetch("qwen4exp.#{key}")
@@ -1106,9 +1106,14 @@ module Citron
     def initialize(model)
       @embedding = model.tensors.fetch('token_embd.weight')
       @copies = model.metadata.fetch('qwen4exp.hyper_connection.count')
-      shard_path = model.path.sub(/-00001-of-00002\.gguf\z/, '-00002-of-00002.gguf')
-      shard = GGUF.new(shard_path)
-      raise 'expected second Qwen4 shard' unless shard.metadata['split.no'] == 1
+      if model.tensors.key?('per_layer_token_embd.weight')
+        # An unsplit (merged) GGUF carries the PLE table itself.
+        shard_path, shard = model.path, model
+      else
+        shard_path = model.path.sub(/-00001-of-00002\.gguf\z/, '-00002-of-00002.gguf')
+        shard = GGUF.new(shard_path)
+        raise 'expected second Qwen4 shard' unless shard.metadata['split.no'] == 1
+      end
       @table = shard.tensors.fetch('per_layer_token_embd.weight')
       @multipliers, @offsets, @sizes, @per_gram, @eos = %w[layer_multipliers head_offsets head_vocab_sizes heads_per_ngram eos_token_id].map { |k| model.metadata.fetch("qwen4exp.ple.#{k}") }
       depth = @multipliers.size-1
